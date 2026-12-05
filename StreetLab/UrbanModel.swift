@@ -3,7 +3,7 @@ import simd
 
 /// The canonical, renderer-independent description of the first StreetLab scene.
 /// All distances are metres and all angles are radians.
-struct UrbanScene {
+struct UrbanScene: Codable {
     var street: StreetLayout
     var objects: [UrbanObject]
 
@@ -26,7 +26,7 @@ struct UrbanScene {
     )
 }
 
-struct StreetLayout {
+struct StreetLayout: Codable {
     var length: Float
     var vehicleLaneWidth: Float
     var parkingWidth: Float
@@ -38,11 +38,11 @@ struct StreetLayout {
     }
 }
 
-enum UrbanObjectKind: String {
+enum UrbanObjectKind: String, Codable {
     case building, tree, bench
 }
 
-struct UrbanObject: Identifiable {
+struct UrbanObject: Identifiable, Codable {
     let id: UUID
     var kind: UrbanObjectKind
     var position: SIMD3<Float>
@@ -67,9 +67,44 @@ struct UrbanObject: Identifiable {
     }
 }
 
-enum UrbanColor {
+enum UrbanColor: String, Codable {
     case warmBuilding, coolBuilding, tree, bench
     case sidewalk, bikeLane, parking, road, trunk
+}
+
+enum SceneCoordinateSystem: String, Codable {
+    case xAcrossYUpZAlong
+}
+
+/// Portable scene envelope for saving, sharing, or rendering the same scene elsewhere.
+/// It intentionally contains no RealityKit or SwiftUI types.
+struct SceneDocument: Codable {
+    static let currentSchemaVersion = 1
+
+    let schemaVersion: Int
+    let units: String
+    let coordinateSystem: SceneCoordinateSystem
+    var scene: UrbanScene
+
+    init(
+        scene: UrbanScene = .demo,
+        schemaVersion: Int = SceneDocument.currentSchemaVersion,
+        units: String = "meters",
+        coordinateSystem: SceneCoordinateSystem = .xAcrossYUpZAlong
+    ) {
+        self.schemaVersion = schemaVersion
+        self.units = units
+        self.coordinateSystem = coordinateSystem
+        self.scene = scene
+    }
+
+    func jsonData(prettyPrinted: Bool = true) throws -> Data {
+        let encoder = JSONEncoder()
+        if prettyPrinted {
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        }
+        return try encoder.encode(self)
+    }
 }
 
 private enum DemoObjectIDs {
