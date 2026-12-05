@@ -38,3 +38,6 @@ struct SceneObjectComponent: Component {
 
 struct SelectionIndicatorComponent: Component {
 }
+
+struct BackgroundSurfaceComponent: Component {
+}

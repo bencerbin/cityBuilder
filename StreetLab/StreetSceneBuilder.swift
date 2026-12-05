@@ -17,10 +17,25 @@ struct StreetSceneBuilder {
 
         addStreet(to: root, layout: model.street)
         model.objects.forEach { add($0, to: root) }
+        addSelectionSurface(to: root)
 
         // Keep the scene close to eye level in the simulator while retaining metre units.
         root.position = [0, -0.02, 0]
         return root
+    }
+
+    private func addSelectionSurface(to root: Entity) {
+        let surface = Entity()
+        surface.name = "SelectionSurface"
+        surface.position = [0, -0.25, 0]
+        surface.components.set(BackgroundSurfaceComponent())
+        surface.components.set(InputTargetComponent())
+        surface.components.set(
+            CollisionComponent(
+                shapes: [.generateBox(size: [100, 0.1, 100])]
+            )
+        )
+        root.addChild(surface)
     }
 
     private func addStreet(to root: Entity, layout: StreetLayout) {
