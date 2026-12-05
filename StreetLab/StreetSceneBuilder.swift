@@ -1,0 +1,98 @@
+import RealityKit
+import simd
+
+/// Converts the canonical model into a RealityKit entity hierarchy.
+/// Geometry is intentionally simple: stable entity identity matters more than mesh detail.
+@MainActor
+struct StreetSceneBuilder {
+    func makeScene(from model: UrbanScene = .demo) -> Entity {
+        let root = Entity()
+        root.name = "StreetLabScene"
+
+        addStreet(to: root, layout: model.street)
+        model.objects.forEach { add($0, to: root) }
+
+        // Keep the scene close to eye level in the simulator while retaining metre units.
+        root.position = [0, -0.02, 0]
+        return root
+    }
+
+    private func addStreet(to root: Entity, layout: StreetLayout) {
+        let street = Entity()
+        street.name = "StreetLayout"
+
+        let sidewalkDepth = layout.length
+        let total = layout.totalWidth
+        var x = -total / 2
+
+        addBox(name: "SidewalkWest", size: [layout.sidewalkWidth, 0.18, sidewalkDepth], position: [x + layout.sidewalkWidth / 2, 0, 0], color: .sidewalk, to: street)
+        x += layout.sidewalkWidth
+        addBox(name: "BikeLaneWest", size: [layout.bikeLaneWidth, 0.04, sidewalkDepth], position: [x + layout.bikeLaneWidth / 2, -0.07, 0], color: .bikeLane, to: street)
+        x += layout.bikeLaneWidth
+        addBox(name: "ParkingWest", size: [layout.parkingWidth, 0.06, sidewalkDepth], position: [x + layout.parkingWidth / 2, -0.06, 0], color: .parking, to: street)
+        x += layout.parkingWidth
+        addBox(name: "VehicleLaneWest", size: [layout.vehicleLaneWidth, 0.05, sidewalkDepth], position: [x + layout.vehicleLaneWidth / 2, -0.065, 0], color: .road, to: street)
+        x += layout.vehicleLaneWidth
+        addBox(name: "VehicleLaneEast", size: [layout.vehicleLaneWidth, 0.05, sidewalkDepth], position: [x + layout.vehicleLaneWidth / 2, -0.065, 0], color: .road, to: street)
+        x += layout.vehicleLaneWidth
+        addBox(name: "ParkingEast", size: [layout.parkingWidth, 0.06, sidewalkDepth], position: [x + layout.parkingWidth / 2, -0.06, 0], color: .parking, to: street)
+        x += layout.parkingWidth
+        addBox(name: "BikeLaneEast", size: [layout.bikeLaneWidth, 0.04, sidewalkDepth], position: [x + layout.bikeLaneWidth / 2, -0.07, 0], color: .bikeLane, to: street)
+        x += layout.bikeLaneWidth
+        addBox(name: "SidewalkEast", size: [layout.sidewalkWidth, 0.18, sidewalkDepth], position: [x + layout.sidewalkWidth / 2, 0, 0], color: .sidewalk, to: street)
+
+        root.addChild(street)
+    }
+
+    private func add(_ object: UrbanObject, to root: Entity) {
+        let entity = Entity()
+        entity.name = "\(object.kind.rawValue)-\(object.id.uuidString)"
+        entity.position = object.position
+        entity.orientation = simd_quatf(angle: object.rotation, axis: [0, 1, 0])
+
+        switch object.kind {
+        case .building:
+            addBox(name: "Building", size: object.size, position: .zero, color: object.color, to: entity)
+        case .tree:
+            let trunk = ModelEntity(mesh: .generateCylinder(height: object.size.y, radius: object.size.x * 0.18), materials: [material(.trunk)])
+            trunk.position.y = object.size.y / 2
+            entity.addChild(trunk)
+
+            let canopy = ModelEntity(mesh: .generateSphere(radius: object.size.x), materials: [material(.tree)])
+            canopy.position.y = object.size.y + object.size.x * 0.55
+            entity.addChild(canopy)
+        case .bench:
+            addBox(name: "BenchSeat", size: [object.size.x, 0.16, object.size.z], position: [0, object.size.y * 0.7, 0], color: object.color, to: entity)
+            addBox(name: "BenchBack", size: [object.size.x, object.size.y * 0.7, 0.12], position: [0, object.size.y * 1.1, -object.size.z * 0.35], color: object.color, to: entity)
+        }
+
+        root.addChild(entity)
+    }
+
+    private func addBox(name: String, size: SIMD3<Float>, position: SIMD3<Float>, color: UrbanColor, to parent: Entity) {
+        let entity = ModelEntity(mesh: .generateBox(size: size), materials: [material(color)])
+        entity.name = name
+        entity.position = position
+        parent.addChild(entity)
+    }
+
+    private func material(_ color: UrbanColor) -> SimpleMaterial {
+        SimpleMaterial(color: color.value, isMetallic: false)
+    }
+}
+
+private extension UrbanColor {
+    var value: SimpleMaterial.Color {
+        switch self {
+        case .warmBuilding: return .init(red: 0.72, green: 0.43, blue: 0.28, alpha: 1)
+        case .coolBuilding: return .init(red: 0.28, green: 0.45, blue: 0.66, alpha: 1)
+        case .tree: return .init(red: 0.18, green: 0.48, blue: 0.26, alpha: 1)
+        case .bench: return .init(red: 0.50, green: 0.27, blue: 0.12, alpha: 1)
+        case .sidewalk: return .init(red: 0.56, green: 0.58, blue: 0.60, alpha: 1)
+        case .bikeLane: return .init(red: 0.18, green: 0.42, blue: 0.48, alpha: 1)
+        case .parking: return .init(red: 0.28, green: 0.30, blue: 0.33, alpha: 1)
+        case .road: return .init(red: 0.12, green: 0.13, blue: 0.15, alpha: 1)
+        case .trunk: return .init(red: 0.30, green: 0.16, blue: 0.08, alpha: 1)
+        }
+    }
+}

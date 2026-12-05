@@ -1,0 +1,31 @@
+import SwiftUI
+
+struct ContentView: View {
+    @Environment(\.openImmersiveSpace) private var openImmersiveSpace
+    @State private var isOpening = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            Label("StreetLab", systemImage: "building.2.crop.circle")
+                .font(.largeTitle)
+
+            Text("A spatial sketchbook for exploring how street proportions shape the pedestrian experience.")
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: 420, alignment: .leading)
+
+            Button {
+                isOpening = true
+                Task {
+                    await openImmersiveSpace(id: "StreetLabSpace")
+                    isOpening = false
+                }
+            } label: {
+                Label(isOpening ? "Opening StreetLab…" : "Enter street", systemImage: "arrow.forward.circle.fill")
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(isOpening)
+        }
+        .padding(32)
+        .frame(width: 480)
+    }
+}
