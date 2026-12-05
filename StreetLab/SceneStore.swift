@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import simd
 
 /// The shared source of truth for the editable urban scene.
 /// RealityKit and SwiftUI both observe this object rather than owning edits themselves.
@@ -17,5 +18,13 @@ final class SceneStore: ObservableObject {
 
     func object(with id: UUID) -> UrbanObject? {
         proposedScene.objects.first { $0.id == id }
+    }
+
+    func moveObject(id: UUID, to position: SIMD3<Float>) {
+        guard let index = proposedScene.objects.firstIndex(where: { $0.id == id }) else { return }
+
+        var scene = proposedScene
+        scene.objects[index].position = position
+        proposedScene = scene
     }
 }

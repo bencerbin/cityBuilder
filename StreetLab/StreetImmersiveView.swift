@@ -4,6 +4,7 @@ import SwiftUI
 struct StreetImmersiveView: View {
     @ObservedObject var sceneStore: SceneStore
     @StateObject private var runtime = SceneRuntime()
+    @State private var dragSession: DragSession?
 
     var body: some View {
         RealityView { content in
@@ -23,7 +24,45 @@ struct StreetImmersiveView: View {
         .onChange(of: sceneStore.selectedObjectID) { _, objectID in
             runtime.updateSelection(to: objectID)
         }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                .targetedToAnyEntity()
+                .onChanged { value in
+                    guard
+                        let objectID = runtime.objectID(for: value.entity),
+                        let object = sceneStore.object(with: objectID),
+                        let objectEntity = runtime.entity(for: objectID),
+                        let parent = objectEntity.parent
+                    else { return }
+
+                    if dragSession == nil {
+                        dragSession = DragSession(
+                            objectID: objectID,
+                            initialPosition: object.position
+                        )
+                        sceneStore.selectedObjectID = objectID
+                        runtime.updateSelection(to: objectID)
+                    }
+
+                    guard dragSession?.objectID == objectID else { return }
+
+                    let movement = value.convert(value.translation3D, from: .global, to: parent)
+                    let targetPosition = dragSession!.initialPosition + movement
+                    sceneStore.moveObject(
+                        id: objectID,
+                        to: [targetPosition.x, object.position.y, targetPosition.z]
+                    )
+                }
+                .onEnded { _ in
+                    dragSession = nil
+                }
+        )
     }
+}
+
+private struct DragSession {
+    let objectID: UUID
+    let initialPosition: SIMD3<Float>
 }
 
 @MainActor
@@ -58,6 +97,10 @@ private final class SceneRuntime: ObservableObject {
 
     func objectID(for entity: Entity) -> UUID? {
         registry.objectID(for: entity)
+    }
+
+    func entity(for objectID: UUID) -> Entity? {
+        registry.entity(for: objectID)
     }
 
     func updateSelection(to objectID: UUID?) {
