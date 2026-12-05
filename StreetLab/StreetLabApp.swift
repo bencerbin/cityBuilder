@@ -3,6 +3,7 @@ import SwiftUI
 @main
 struct StreetLabApp: App {
     @State private var immersionStyle: ImmersionStyle = .mixed
+    @StateObject private var sceneStore = SceneStore()
 
     var body: some Scene {
         WindowGroup {
@@ -10,7 +11,7 @@ struct StreetLabApp: App {
         }
 
         ImmersiveSpace(id: "StreetLabSpace") {
-            StreetImmersiveView()
+            StreetImmersiveView(sceneStore: sceneStore)
         }
         .immersionStyle(selection: $immersionStyle, in: .mixed)
     }

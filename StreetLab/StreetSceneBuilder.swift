@@ -5,6 +5,12 @@ import simd
 /// Geometry is intentionally simple: stable entity identity matters more than mesh detail.
 @MainActor
 struct StreetSceneBuilder {
+    let registry: EntityRegistry
+
+    init(registry: EntityRegistry = EntityRegistry()) {
+        self.registry = registry
+    }
+
     func makeScene(from model: UrbanScene = .demo) -> Entity {
         let root = Entity()
         root.name = "StreetLabScene"
@@ -47,6 +53,10 @@ struct StreetSceneBuilder {
     private func add(_ object: UrbanObject, to root: Entity) {
         let entity = Entity()
         entity.name = "\(object.kind.rawValue)-\(object.id.uuidString)"
+        entity.components.set(SceneObjectComponent(objectID: object.id))
+        entity.components.set(InputTargetComponent())
+        entity.components.set(CollisionComponent(shapes: [interactionShape(for: object)]))
+        entity.components.set(HoverEffectComponent())
         entity.position = object.position
         entity.orientation = simd_quatf(angle: object.rotation, axis: [0, 1, 0])
 
@@ -66,7 +76,33 @@ struct StreetSceneBuilder {
             addBox(name: "BenchBack", size: [object.size.x, object.size.y * 0.7, 0.12], position: [0, object.size.y * 1.1, -object.size.z * 0.35], color: object.color, to: entity)
         }
 
+        addSelectionIndicator(for: object, to: entity)
+
         root.addChild(entity)
+        registry.register(entity, for: object.id)
+    }
+
+    private func interactionShape(for object: UrbanObject) -> ShapeResource {
+        switch object.kind {
+        case .building:
+            return .generateBox(size: object.size)
+        case .tree:
+            return .generateBox(size: [object.size.x * 2.2, object.size.y * 3.0, object.size.z * 2.2])
+        case .bench:
+            return .generateBox(size: object.size)
+        }
+    }
+
+    private func addSelectionIndicator(for object: UrbanObject, to parent: Entity) {
+        let indicator = ModelEntity(
+            mesh: .generateBox(size: [object.size.x * 1.12, 0.035, object.size.z * 1.12]),
+            materials: [SimpleMaterial(color: .yellow, isMetallic: false)]
+        )
+        indicator.name = "SelectionIndicator"
+        indicator.components.set(SelectionIndicatorComponent())
+        indicator.position.y = -object.size.y / 2
+        indicator.isEnabled = false
+        parent.addChild(indicator)
     }
 
     private func addBox(name: String, size: SIMD3<Float>, position: SIMD3<Float>, color: UrbanColor, to parent: Entity) {

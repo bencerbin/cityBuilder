@@ -16,12 +16,12 @@ struct UrbanScene {
             sidewalkWidth: 3.0
         ),
         objects: [
-            UrbanObject(kind: .building, position: SIMD3(-8.0, 3.0, -8.0), size: SIMD3(8.0, 6.0, 8.0), color: .warmBuilding),
-            UrbanObject(kind: .building, position: SIMD3(8.0, 4.0, -8.0), size: SIMD3(8.0, 8.0, 8.0), color: .coolBuilding),
-            UrbanObject(kind: .tree, position: SIMD3(-10.0, 0.0, 5.8), size: SIMD3(repeating: 1.4), color: .tree),
-            UrbanObject(kind: .tree, position: SIMD3(10.0, 0.0, 5.8), size: SIMD3(repeating: 1.4), color: .tree),
-            UrbanObject(kind: .bench, position: SIMD3(-6.0, 0.45, 5.8), size: SIMD3(2.0, 0.9, 0.55), color: .bench),
-            UrbanObject(kind: .bench, position: SIMD3(6.0, 0.45, 5.8), size: SIMD3(2.0, 0.9, 0.55), color: .bench)
+            UrbanObject(id: DemoObjectIDs.warmBuilding, kind: .building, position: SIMD3(-8.0, 3.0, -8.0), size: SIMD3(8.0, 6.0, 8.0), color: .warmBuilding),
+            UrbanObject(id: DemoObjectIDs.coolBuilding, kind: .building, position: SIMD3(8.0, 4.0, -8.0), size: SIMD3(8.0, 8.0, 8.0), color: .coolBuilding),
+            UrbanObject(id: DemoObjectIDs.westTree, kind: .tree, position: SIMD3(-10.0, 0.0, 5.8), size: SIMD3(repeating: 1.4), color: .tree),
+            UrbanObject(id: DemoObjectIDs.eastTree, kind: .tree, position: SIMD3(10.0, 0.0, 5.8), size: SIMD3(repeating: 1.4), color: .tree),
+            UrbanObject(id: DemoObjectIDs.westBench, kind: .bench, position: SIMD3(-6.0, 0.45, 5.8), size: SIMD3(2.0, 0.9, 0.55), color: .bench),
+            UrbanObject(id: DemoObjectIDs.eastBench, kind: .bench, position: SIMD3(6.0, 0.45, 5.8), size: SIMD3(2.0, 0.9, 0.55), color: .bench)
         ]
     )
 }
@@ -43,15 +43,40 @@ enum UrbanObjectKind: String {
 }
 
 struct UrbanObject: Identifiable {
-    let id = UUID()
+    let id: UUID
     var kind: UrbanObjectKind
     var position: SIMD3<Float>
     var size: SIMD3<Float>
     var rotation: Float = 0
     var color: UrbanColor
+
+    init(
+        id: UUID = UUID(),
+        kind: UrbanObjectKind,
+        position: SIMD3<Float>,
+        size: SIMD3<Float>,
+        rotation: Float = 0,
+        color: UrbanColor
+    ) {
+        self.id = id
+        self.kind = kind
+        self.position = position
+        self.size = size
+        self.rotation = rotation
+        self.color = color
+    }
 }
 
 enum UrbanColor {
     case warmBuilding, coolBuilding, tree, bench
     case sidewalk, bikeLane, parking, road, trunk
+}
+
+private enum DemoObjectIDs {
+    static let warmBuilding = UUID(uuidString: "10000000-0000-4000-8000-000000000001")!
+    static let coolBuilding = UUID(uuidString: "10000000-0000-4000-8000-000000000002")!
+    static let westTree = UUID(uuidString: "10000000-0000-4000-8000-000000000003")!
+    static let eastTree = UUID(uuidString: "10000000-0000-4000-8000-000000000004")!
+    static let westBench = UUID(uuidString: "10000000-0000-4000-8000-000000000005")!
+    static let eastBench = UUID(uuidString: "10000000-0000-4000-8000-000000000006")!
 }

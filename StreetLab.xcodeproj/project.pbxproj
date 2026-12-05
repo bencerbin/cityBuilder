@@ -12,6 +12,8 @@
 		A00000000000000000000003 /* StreetImmersiveView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000003 /* StreetImmersiveView.swift */; };
 		A00000000000000000000004 /* UrbanModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000004 /* UrbanModel.swift */; };
 		A00000000000000000000005 /* StreetSceneBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000005 /* StreetSceneBuilder.swift */; };
+		A00000000000000000000006 /* SceneStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000007 /* SceneStore.swift */; };
+		A00000000000000000000007 /* EntityRegistry.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000008 /* EntityRegistry.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -22,6 +24,8 @@
 		B00000000000000000000004 /* UrbanModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UrbanModel.swift; sourceTree = "<group>"; };
 		B00000000000000000000005 /* StreetSceneBuilder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreetSceneBuilder.swift; sourceTree = "<group>"; };
 		B00000000000000000000006 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		B00000000000000000000007 /* SceneStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneStore.swift; sourceTree = "<group>"; };
+		B00000000000000000000008 /* EntityRegistry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EntityRegistry.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -30,7 +34,7 @@
 
 /* Begin PBXGroup section */
 		D00000000000000000000000 = {isa = PBXGroup; children = ( D00000000000000000000001 /* StreetLab */, D00000000000000000000002 /* Products */, ); sourceTree = "<group>"; };
-		D00000000000000000000001 /* StreetLab */ = {isa = PBXGroup; children = ( B00000000000000000000001 /* StreetLabApp.swift */, B00000000000000000000002 /* ContentView.swift */, B00000000000000000000003 /* StreetImmersiveView.swift */, B00000000000000000000004 /* UrbanModel.swift */, B00000000000000000000005 /* StreetSceneBuilder.swift */, B00000000000000000000006 /* Info.plist */, ); path = StreetLab; sourceTree = "<group>"; };
+		D00000000000000000000001 /* StreetLab */ = {isa = PBXGroup; children = ( B00000000000000000000001 /* StreetLabApp.swift */, B00000000000000000000002 /* ContentView.swift */, B00000000000000000000003 /* StreetImmersiveView.swift */, B00000000000000000000004 /* UrbanModel.swift */, B00000000000000000000005 /* StreetSceneBuilder.swift */, B00000000000000000000006 /* Info.plist */, B00000000000000000000007 /* SceneStore.swift */, B00000000000000000000008 /* EntityRegistry.swift */, ); path = StreetLab; sourceTree = "<group>"; };
 		D00000000000000000000002 /* Products */ = {isa = PBXGroup; children = ( B00000000000000000000000 /* StreetLab.app */, ); name = Products; sourceTree = "<group>"; };
 /* End PBXGroup section */
 
@@ -47,7 +51,7 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
-		E00000000000000000000002 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = ( A00000000000000000000001 /* StreetLabApp.swift in Sources */, A00000000000000000000002 /* ContentView.swift in Sources */, A00000000000000000000003 /* StreetImmersiveView.swift in Sources */, A00000000000000000000004 /* UrbanModel.swift in Sources */, A00000000000000000000005 /* StreetSceneBuilder.swift in Sources */, ); runOnlyForDeploymentPostprocessing = 0; };
+		E00000000000000000000002 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = ( A00000000000000000000001 /* StreetLabApp.swift in Sources */, A00000000000000000000002 /* ContentView.swift in Sources */, A00000000000000000000003 /* StreetImmersiveView.swift in Sources */, A00000000000000000000004 /* UrbanModel.swift in Sources */, A00000000000000000000005 /* StreetSceneBuilder.swift in Sources */, A00000000000000000000006 /* SceneStore.swift in Sources */, A00000000000000000000007 /* EntityRegistry.swift in Sources */, ); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin XCBuildConfiguration section */

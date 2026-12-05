@@ -26,7 +26,7 @@ Open the app in the visionOS simulator, press **Enter street**, and inspect the 
 
 ## Architecture notes
 
-`UrbanScene` is the source of truth. It contains only Swift value types, dimensions in metres, and SIMD positions; it does not know about RealityKit or SwiftUI. `StreetSceneBuilder` is a one-way projection from that model into an entity hierarchy. This separation lets tabletop and life-size presentations share state later without maintaining two copies of the urban environment.
+`UrbanScene` is the source of truth. It contains only Swift value types, dimensions in metres, and SIMD positions; it does not know about RealityKit or SwiftUI. `SceneStore` owns the original and proposed scene states plus the selected model ID. `EntityRegistry` and `SceneObjectComponent` provide an explicit model-ID-to-RealityKit-entity mapping. `StreetSceneBuilder` is a one-way projection from that model into an entity hierarchy, while `SceneRuntime` synchronizes model transforms back onto the projection. This separation lets tabletop and life-size presentations share state later without maintaining two copies of the urban environment.
 
 The coordinate convention is: `x` across the street, `y` up, and `z` along the street. The street cross-section is assembled from left to right using the layout widths, so a later editor can change widths while preserving `totalWidth`.
 
