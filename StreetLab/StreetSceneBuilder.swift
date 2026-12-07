@@ -24,6 +24,43 @@ struct StreetSceneBuilder {
         return root
     }
 
+    /// Builds a transient visual preview for an active catalogue placement.
+    ///
+    /// The preview intentionally has no SceneObjectComponent, collision shape,
+    /// or registry entry. It is a visual projection of PlacementSession only.
+    func makePlacementPreview(
+        for definition: AssetDefinition,
+        session: PlacementSession,
+        opacity: Float = 0.42
+    ) -> Entity? {
+        let preview = Entity()
+        preview.name = "PlacementPreview-\(session.id.uuidString)"
+        preview.position = session.position
+        preview.orientation = simd_quatf(angle: session.rotation, axis: [0, 1, 0])
+
+        switch definition.source {
+        case .procedural(let kind):
+            addPreviewObject(
+                kind: kind,
+                size: session.size,
+                color: definition.defaultColor,
+                opacity: opacity,
+                to: preview
+            )
+        case .proceduralStreet:
+            addPreviewBox(
+                size: session.size,
+                color: definition.defaultColor,
+                opacity: opacity,
+                to: preview
+            )
+        case .usdZ:
+            return nil
+        }
+
+        return preview
+    }
+
     private func addSelectionSurface(to root: Entity) {
         let surface = Entity()
         surface.name = "SelectionSurface"
@@ -97,6 +134,48 @@ struct StreetSceneBuilder {
         registry.register(entity, for: object.id)
     }
 
+    private func addPreviewObject(
+        kind: UrbanObjectKind,
+        size: SIMD3<Float>,
+        color: UrbanColor,
+        opacity: Float,
+        to parent: Entity
+    ) {
+        switch kind {
+        case .building:
+            addPreviewBox(size: size, color: color, opacity: opacity, to: parent)
+        case .tree:
+            let trunk = ModelEntity(
+                mesh: .generateCylinder(height: size.y, radius: size.x * 0.18),
+                materials: [previewMaterial(.trunk, opacity: opacity)]
+            )
+            trunk.position.y = size.y / 2
+            parent.addChild(trunk)
+
+            let canopy = ModelEntity(
+                mesh: .generateSphere(radius: size.x),
+                materials: [previewMaterial(.tree, opacity: opacity)]
+            )
+            canopy.position.y = size.y + size.x * 0.55
+            parent.addChild(canopy)
+        case .bench:
+            addPreviewBox(
+                size: [size.x, 0.16, size.z],
+                position: [0, size.y * 0.7, 0],
+                color: color,
+                opacity: opacity,
+                to: parent
+            )
+            addPreviewBox(
+                size: [size.x, size.y * 0.7, 0.12],
+                position: [0, size.y * 1.1, -size.z * 0.35],
+                color: color,
+                opacity: opacity,
+                to: parent
+            )
+        }
+    }
+
     private func interactionShape(for object: UrbanObject) -> ShapeResource {
         switch object.kind {
         case .building:
@@ -127,8 +206,44 @@ struct StreetSceneBuilder {
         parent.addChild(entity)
     }
 
+    private func addPreviewBox(
+        size: SIMD3<Float>,
+        color: UrbanColor,
+        opacity: Float,
+        to parent: Entity
+    ) {
+        addPreviewBox(
+            size: size,
+            position: .zero,
+            color: color,
+            opacity: opacity,
+            to: parent
+        )
+    }
+
+    private func addPreviewBox(
+        size: SIMD3<Float>,
+        position: SIMD3<Float>,
+        color: UrbanColor,
+        opacity: Float,
+        to parent: Entity
+    ) {
+        let entity = ModelEntity(
+            mesh: .generateBox(size: size),
+            materials: [previewMaterial(color, opacity: opacity)]
+        )
+        entity.position = position
+        parent.addChild(entity)
+    }
+
     private func material(_ color: UrbanColor) -> SimpleMaterial {
         SimpleMaterial(color: color.value, isMetallic: false)
+    }
+
+    private func previewMaterial(_ color: UrbanColor, opacity: Float) -> UnlitMaterial {
+        var material = UnlitMaterial(color: color.value)
+        material.blending = .transparent(opacity: .init(floatLiteral: opacity))
+        return material
     }
 }
 

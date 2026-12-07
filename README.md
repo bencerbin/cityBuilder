@@ -42,3 +42,7 @@ The coordinate convention is: `x` across the street, `y` up, and `z` along the s
 6. Polish — add undo/redo if time remains, improve materials and prepare a short simulator demo path.
 
 Each phase should build against `xrsimulator` before the next one begins.
+
+## Post-MVP TODO
+
+- Add an explicit rotation-snap control to the contextual editing UI. Support free rotation plus selectable 15°, 45° and 90° increments so snapping is user-controlled rather than implicit.

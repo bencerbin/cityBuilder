@@ -1,5 +1,6 @@
 import Foundation
 import RealityKit
+import simd
 
 enum DragAxis: Equatable {
     case x
@@ -11,6 +12,17 @@ enum DragAxis: Equatable {
 struct AxisHandleComponent: Component {
     let objectID: UUID
     let axis: DragAxis
+}
+
+enum RotationAxis: Equatable {
+    case x
+    case y
+    case z
+}
+
+struct RotationHandleComponent: Component {
+    let objectID: UUID
+    let axis: RotationAxis
 }
 
 /// Builds the temporary X/Y/Z visual guide shown while an object is being dragged.
@@ -60,7 +72,69 @@ enum AxisGizmoBuilder {
             to: root
         )
 
+        addRotationRing(
+            radius: length * 0.9,
+            thickness: max(thickness * 1.25, 0.05),
+            objectID: objectID,
+            to: root
+        )
+
         return root
+    }
+
+    private static func addRotationRing(
+        radius: Float,
+        thickness: Float,
+        objectID: UUID,
+        to parent: Entity
+    ) {
+        let segmentCount = 32
+        let segmentLength = max(
+            radius * 2 * tan(Float.pi / Float(segmentCount)) * 1.08,
+            thickness
+        )
+
+        for index in 0..<segmentCount {
+            let angle = Float(index) / Float(segmentCount) * 2 * Float.pi
+            let segment = Entity()
+            segment.name = "RotationRingSegment\(index)"
+            segment.position = [
+                cos(angle) * radius,
+                0,
+                sin(angle) * radius
+            ]
+            let tangent = SIMD3<Float>(
+                -sin(angle),
+                0,
+                cos(angle)
+            )
+            segment.orientation = simd_quatf(
+                from: SIMD3<Float>(1, 0, 0),
+                to: tangent
+            )
+            segment.components.set(
+                RotationHandleComponent(objectID: objectID, axis: .y)
+            )
+
+            let visual = ModelEntity(
+                mesh: .generateBox(size: [segmentLength, thickness, thickness]),
+                materials: [material(color: .yellow, opacity: 0.45)]
+            )
+            visual.name = "RotationRingVisual"
+            segment.addChild(visual)
+            segment.components.set(InputTargetComponent())
+            segment.components.set(
+                CollisionComponent(
+                    shapes: [
+                        .generateBox(
+                            size: [segmentLength * 1.2, thickness * 3, thickness * 1.2]
+                        )
+                    ]
+                )
+            )
+            segment.components.set(HoverEffectComponent())
+            parent.addChild(segment)
+        }
     }
 
     private static func addHandle(
@@ -81,24 +155,39 @@ enum AxisGizmoBuilder {
         handle.components.set(AxisHandleComponent(objectID: objectID, axis: axis))
         handle.components.set(InputTargetComponent())
         handle.components.set(CollisionComponent(shapes: [.generateBox(size: collisionSize)]))
+        handle.components.set(HoverEffectComponent())
 
         let axisVisual = ModelEntity(
             mesh: .generateBox(size: size),
-            materials: [SimpleMaterial(color: color, isMetallic: false)]
+            materials: [material(color: color, opacity: 0.45)]
         )
         axisVisual.name = name
         handle.addChild(axisVisual)
 
         for endCapPosition in endCapPositions {
+            let coneHeight = max(endCapRadius * 2, 0.12)
+            let direction = simd_normalize(endCapPosition - position)
             let endCap = ModelEntity(
-                mesh: .generateSphere(radius: endCapRadius),
-                materials: [SimpleMaterial(color: color, isMetallic: false)]
+                mesh: .generateCone(height: coneHeight, radius: endCapRadius),
+                materials: [material(color: color, opacity: 0.45)]
             )
             endCap.name = "AxisEndCap"
-            endCap.position = endCapPosition - position
+            endCap.position = endCapPosition - position - direction * (coneHeight / 2)
+            endCap.orientation = simd_quatf(
+                from: SIMD3<Float>(0, 1, 0),
+                to: direction
+            )
             handle.addChild(endCap)
         }
 
         parent.addChild(handle)
+    }
+
+    private static func material(color: SimpleMaterial.Color, opacity: Float) -> UnlitMaterial {
+        var material = UnlitMaterial(color: color)
+        material.blending = opacity >= 1
+            ? .opaque
+            : .transparent(opacity: .init(floatLiteral: opacity))
+        return material
     }
 }

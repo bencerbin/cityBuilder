@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ContentView: View {
     @Environment(\.openImmersiveSpace) private var openImmersiveSpace
+    @Environment(\.openWindow) private var openWindow
     @State private var isOpening = false
 
     var body: some View {
@@ -24,6 +25,13 @@ struct ContentView: View {
             }
             .buttonStyle(.borderedProminent)
             .disabled(isOpening)
+
+            Button {
+                openWindow(id: "AssetCatalog")
+            } label: {
+                Label("Open asset catalogue", systemImage: "square.grid.2x2")
+            }
+            .buttonStyle(.bordered)
         }
         .padding(32)
         .frame(width: 480)

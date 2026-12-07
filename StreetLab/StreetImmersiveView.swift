@@ -3,14 +3,19 @@ import SwiftUI
 
 struct StreetImmersiveView: View {
     @ObservedObject var sceneStore: SceneStore
+    @EnvironmentObject private var placementStore: PlacementStore
     @StateObject private var runtime = SceneRuntime()
-    @State private var dragSession: DragSession?
+    @State private var manipulationSession: ManipulationSession?
 
     var body: some View {
         RealityView { content in
             content.add(runtime.buildScene(from: sceneStore.proposedScene))
         } update: { _ in
             runtime.synchronize(with: sceneStore.proposedScene)
+            runtime.synchronizePlacementPreview(
+                definition: placementStore.activeDefinition,
+                session: placementStore.session
+            )
         }
         .gesture(
             TapGesture()
@@ -23,6 +28,11 @@ struct StreetImmersiveView: View {
 
                     if let axisHandle = runtime.axisHandle(for: value.entity) {
                         sceneStore.selectedObjectID = axisHandle.objectID
+                        return
+                    }
+
+                    if let rotationHandle = runtime.rotationHandle(for: value.entity) {
+                        sceneStore.selectedObjectID = rotationHandle.objectID
                         return
                     }
 
@@ -44,7 +54,10 @@ struct StreetImmersiveView: View {
                 .targetedToAnyEntity()
                 .onChanged { value in
                     let axisHandle = runtime.axisHandle(for: value.entity)
-                    let objectID = axisHandle?.objectID ?? runtime.objectID(for: value.entity)
+                    let rotationHandle = runtime.rotationHandle(for: value.entity)
+                    let objectID = rotationHandle?.objectID
+                        ?? axisHandle?.objectID
+                        ?? runtime.objectID(for: value.entity)
 
                     guard
                         let objectID,
@@ -53,27 +66,73 @@ struct StreetImmersiveView: View {
                         let parent = objectEntity.parent
                     else { return }
 
-                    if dragSession == nil {
-                        dragSession = DragSession(
-                            objectID: objectID,
-                            initialPosition: object.position
+                    if rotationHandle != nil {
+                        let convertedPoint = value.convert(
+                            value.location3D,
+                            from: .global,
+                            to: parent
                         )
-                        dragSession?.lockedAxis = axisHandle?.axis
-                        sceneStore.selectedObjectID = objectID
-                        runtime.updateSelection(to: objectID)
+                        let currentPoint = SIMD3<Float>(
+                            Float(convertedPoint.x),
+                            Float(convertedPoint.y),
+                            Float(convertedPoint.z)
+                        )
+
+                        if manipulationSession == nil {
+                            manipulationSession = ManipulationSession(
+                                objectID: objectID,
+                                mode: .rotate,
+                                handle: .rotationY,
+                                initialPosition: object.position,
+                                initialRotation: object.rotation,
+                                initialSize: object.size,
+                                startPoint: currentPoint
+                            )
+                            sceneStore.selectedObjectID = objectID
+                            runtime.updateSelection(to: objectID)
+                        }
+
+                        guard var session = manipulationSession,
+                              session.objectID == objectID
+                        else { return }
+
+                        let targetRotation = session.updateRotation(
+                            currentPoint: currentPoint
+                        )
+                        manipulationSession = session
+                        sceneStore.rotateObject(
+                            id: objectID,
+                            to: targetRotation
+                        )
+                        return
                     }
 
-                    guard dragSession?.objectID == objectID else { return }
+                    if manipulationSession == nil {
+                        manipulationSession = ManipulationSession(
+                            objectID: objectID,
+                            mode: .move,
+                            handle: axisHandle.map { .axis($0.axis) },
+                            initialPosition: object.position,
+                            initialRotation: object.rotation,
+                            initialSize: object.size
+                        )
+                        manipulationSession?.lockedAxis = axisHandle?.axis
+                        sceneStore.selectedObjectID = objectID
+                        runtime.updateSelection(to: objectID)
+                        runtime.setActiveAxis(axisHandle?.axis)
+                    }
+
+                    guard manipulationSession?.objectID == objectID else { return }
 
                     let movement = value.convert(value.translation3D, from: .global, to: parent)
-                    guard var session = dragSession else { return }
+                    guard var session = manipulationSession else { return }
 
                     let rawPosition = session.initialPosition + movement
-                    let targetPosition = session.update(
+                    let targetPosition = session.updateMovePosition(
                         rawPosition: rawPosition,
                         preservingHeight: session.initialPosition.y
                     )
-                    dragSession = session
+                    manipulationSession = session
 
                     sceneStore.moveObject(
                         id: objectID,
@@ -81,47 +140,10 @@ struct StreetImmersiveView: View {
                     )
                 }
                 .onEnded { _ in
-                    dragSession = nil
+                    manipulationSession = nil
+                    runtime.setActiveAxis(nil)
                 }
         )
-    }
-}
-
-private struct DragSession {
-    let objectID: UUID
-    let initialPosition: SIMD3<Float>
-    var lockedAxis: DragAxis?
-    var rawPosition: SIMD3<Float>
-    var currentPosition: SIMD3<Float>
-
-    init(objectID: UUID, initialPosition: SIMD3<Float>) {
-        self.objectID = objectID
-        self.initialPosition = initialPosition
-        self.lockedAxis = nil
-        self.rawPosition = initialPosition
-        self.currentPosition = initialPosition
-    }
-
-    mutating func update(
-        rawPosition: SIMD3<Float>,
-        preservingHeight height: Float
-    ) -> SIMD3<Float> {
-        self.rawPosition = rawPosition
-
-        let resolvedPosition: SIMD3<Float>
-        switch lockedAxis {
-        case .x:
-            resolvedPosition = [rawPosition.x, height, initialPosition.z]
-        case .y:
-            resolvedPosition = [initialPosition.x, rawPosition.y, initialPosition.z]
-        case .z:
-            resolvedPosition = [initialPosition.x, height, rawPosition.z]
-        case .xz, .none:
-            resolvedPosition = [rawPosition.x, height, rawPosition.z]
-        }
-
-        currentPosition = resolvedPosition
-        return resolvedPosition
     }
 }
 
@@ -132,6 +154,10 @@ private final class SceneRuntime: ObservableObject {
     private var selectedObjectID: UUID?
     private var axisGizmo: Entity?
     private var axisGizmoObjectID: UUID?
+    private var placementPreview: Entity?
+    private var placementPreviewSessionID: UUID?
+    private var placementPreviewDefinitionID: String?
+    private var placementPreviewSize: SIMD3<Float>?
 
     func buildScene(from model: UrbanScene) -> Entity {
         if let root {
@@ -165,6 +191,49 @@ private final class SceneRuntime: ObservableObject {
         }
     }
 
+    func synchronizePlacementPreview(
+        definition: AssetDefinition?,
+        session: PlacementSession?
+    ) {
+        guard let root, let definition, let session else {
+            removePlacementPreview()
+            return
+        }
+
+        let needsRebuild = placementPreview == nil
+            || placementPreviewSessionID != session.id
+            || placementPreviewDefinitionID != definition.id
+            || placementPreviewSize != session.size
+
+        if needsRebuild {
+            removePlacementPreview()
+
+            guard let preview = StreetSceneBuilder(registry: registry)
+                .makePlacementPreview(for: definition, session: session)
+            else { return }
+
+            root.addChild(preview)
+            placementPreview = preview
+            placementPreviewSessionID = session.id
+            placementPreviewDefinitionID = definition.id
+            placementPreviewSize = session.size
+        } else {
+            placementPreview?.position = session.position
+            placementPreview?.orientation = simd_quatf(
+                angle: session.rotation,
+                axis: [0, 1, 0]
+            )
+        }
+    }
+
+    private func removePlacementPreview() {
+        placementPreview?.removeFromParent()
+        placementPreview = nil
+        placementPreviewSessionID = nil
+        placementPreviewDefinitionID = nil
+        placementPreviewSize = nil
+    }
+
     func objectID(for entity: Entity) -> UUID? {
         registry.objectID(for: entity)
     }
@@ -174,6 +243,19 @@ private final class SceneRuntime: ObservableObject {
 
         while let candidate = current {
             if let component = candidate.components[AxisHandleComponent.self] {
+                return component
+            }
+            current = candidate.parent
+        }
+
+        return nil
+    }
+
+    func rotationHandle(for entity: Entity) -> RotationHandleComponent? {
+        var current: Entity? = entity
+
+        while let candidate = current {
+            if let component = candidate.components[RotationHandleComponent.self] {
                 return component
             }
             current = candidate.parent
@@ -217,11 +299,29 @@ private final class SceneRuntime: ObservableObject {
 
         axisGizmo = gizmo
         axisGizmoObjectID = objectID
+        setActiveAxis(nil)
     }
 
     func hideAxisGizmo() {
         axisGizmo?.isEnabled = false
         axisGizmoObjectID = nil
+    }
+
+    func setActiveAxis(_ axis: DragAxis?) {
+        guard let axisGizmo else { return }
+
+        for handle in axisGizmo.children {
+            guard let component = handle.components[AxisHandleComponent.self] else { continue }
+
+            let isActive = component.axis == axis
+            handle.scale = SIMD3(repeating: isActive ? 1.25 : 1.0)
+            let material = axisMaterial(for: component.axis, opacity: isActive ? 1.0 : 0.45)
+
+            for visual in handle.children {
+                guard let model = visual as? ModelEntity else { continue }
+                model.model?.materials = [material]
+            }
+        }
     }
 
     func updateSelection(to objectID: UUID?) {
@@ -243,5 +343,26 @@ private final class SceneRuntime: ObservableObject {
         entity.children
             .first { $0.components[SelectionIndicatorComponent.self] != nil }?
             .isEnabled = enabled
+    }
+
+    private func axisMaterial(for axis: DragAxis, opacity: Float) -> UnlitMaterial {
+        let color: SimpleMaterial.Color
+
+        switch axis {
+        case .x:
+            color = .red
+        case .y:
+            color = .green
+        case .z:
+            color = .blue
+        case .xz:
+            color = .white
+        }
+
+        var material = UnlitMaterial(color: color)
+        material.blending = opacity >= 1
+            ? .opaque
+            : .transparent(opacity: .init(floatLiteral: opacity))
+        return material
     }
 }

@@ -27,4 +27,20 @@ final class SceneStore: ObservableObject {
         scene.objects[index].position = position
         proposedScene = scene
     }
+
+    func rotateObject(id: UUID, to rotation: Float) {
+        guard let index = proposedScene.objects.firstIndex(where: { $0.id == id }) else { return }
+
+        var scene = proposedScene
+        scene.objects[index].rotation = rotation
+        proposedScene = scene
+    }
+
+    @discardableResult
+    func addObject(_ object: UrbanObject) -> UUID {
+        var scene = proposedScene
+        scene.objects.append(object)
+        proposedScene = scene
+        return object.id
+    }
 }
