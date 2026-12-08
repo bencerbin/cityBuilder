@@ -12,24 +12,34 @@ import simd
 final class PlacementStore: ObservableObject {
     private let sceneStore: SceneStore
     private let definitionsByID: [String: AssetDefinition]
+    private let assetStore: ImportedAssetStore
+    private var loadTask: Task<Void, Never>?
+    private var pendingDefinitionID: String?
 
     @Published private(set) var state: PlacementState = .idle
     @Published private(set) var session: PlacementSession?
+    @Published private(set) var loadError: String?
 
     init(
         sceneStore: SceneStore,
-        definitions: [AssetDefinition] = AssetCatalog.all
+        definitions: [AssetDefinition] = AssetCatalog.all,
+        assetStore: ImportedAssetStore = ImportedAssetStore()
     ) {
         self.sceneStore = sceneStore
         self.definitionsByID = Dictionary(uniqueKeysWithValues: definitions.map { ($0.id, $0) })
+        self.assetStore = assetStore
     }
 
     var isPlacing: Bool {
         state == .placing && session != nil
     }
 
+    var isLoading: Bool {
+        state == .loading
+    }
+
     var activeDefinitionID: String? {
-        session?.definitionID
+        session?.definitionID ?? pendingDefinitionID
     }
 
     var activeDefinition: AssetDefinition? {
@@ -68,12 +78,50 @@ final class PlacementStore: ObservableObject {
             return
         }
 
+        cancelPlacement()
+        pendingDefinitionID = definition.id
+        loadError = nil
+
         let startingPosition = position ?? defaultPosition(for: definition)
-        session = PlacementSession(
-            definition: definition,
-            initialPosition: startingPosition
-        )
-        state = .placing
+
+        guard case .usdZ = definition.source else {
+            beginSession(for: definition, at: startingPosition)
+            return
+        }
+
+        state = .loading
+        let assetStore = assetStore
+
+        loadTask = Task { @MainActor [weak self] in
+            do {
+                guard case .usdZ(let resourceName) = definition.source else { return }
+                try await assetStore.preload(resourceName: resourceName)
+
+                guard
+                    let self,
+                    self.state == .loading,
+                    self.pendingDefinitionID == definition.id
+                else { return }
+
+                self.beginSession(for: definition, at: startingPosition)
+            } catch {
+                guard
+                    let self,
+                    self.state == .loading,
+                    self.pendingDefinitionID == definition.id
+                else { return }
+
+                self.session = nil
+                self.state = .idle
+                self.loadError = error.localizedDescription
+            }
+        }
+    }
+
+    /// Allows tests and callers that need deterministic sequencing to await the
+    /// current asset load without exposing the internal task itself.
+    func waitForCurrentLoad() async {
+        await loadTask?.value
     }
 
     func updatePreviewPosition(_ position: SIMD3<Float>) {
@@ -117,8 +165,12 @@ final class PlacementStore: ObservableObject {
     }
 
     func cancelPlacement() {
+        loadTask?.cancel()
+        loadTask = nil
         session = nil
+        pendingDefinitionID = nil
         state = .idle
+        loadError = nil
     }
 
     /// Converts the transient session into a stable scene object when the
@@ -148,6 +200,18 @@ final class PlacementStore: ObservableObject {
         case .procedural(.bench):
             return [0, definition.defaultSize.y / 2, 0]
         }
+    }
+
+    private func beginSession(
+        for definition: AssetDefinition,
+        at position: SIMD3<Float>
+    ) {
+        session = PlacementSession(
+            definition: definition,
+            initialPosition: position
+        )
+        pendingDefinitionID = nil
+        state = .placing
     }
 
     private func makeObject(

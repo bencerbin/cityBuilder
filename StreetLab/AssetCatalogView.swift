@@ -38,7 +38,9 @@ struct AssetCatalogView: View {
                         ForEach(catalogStore.filteredDefinitions) { definition in
                             AssetCard(
                                 definition: definition,
-                                isSelected: placementStore.activeDefinitionID == definition.id
+                                isSelected: placementStore.activeDefinitionID == definition.id,
+                                isLoading: placementStore.isLoading
+                                    && placementStore.activeDefinitionID == definition.id
                             ) {
                                 placementStore.togglePlacement(for: definition.id)
                             }
@@ -48,13 +50,24 @@ struct AssetCatalogView: View {
                 }
 
                 if let selectedDefinition = placementStore.activeDefinition {
-                    Label(
-                        placementStore.isPlacing
-                            ? "Placing: \(selectedDefinition.title)"
-                            : "Selected: \(selectedDefinition.title)",
-                        systemImage: "checkmark.circle.fill"
-                    )
-                    .foregroundStyle(.secondary)
+                    if placementStore.isLoading {
+                        Label(
+                            "Loading: \(selectedDefinition.title)…",
+                            systemImage: "hourglass"
+                        )
+                        .foregroundStyle(.secondary)
+                    } else if let loadError = placementStore.loadError {
+                        Label(loadError, systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.red)
+                    } else {
+                        Label(
+                            placementStore.isPlacing
+                                ? "Placing: \(selectedDefinition.title)"
+                                : "Selected: \(selectedDefinition.title)",
+                            systemImage: "checkmark.circle.fill"
+                        )
+                        .foregroundStyle(.secondary)
+                    }
                 } else {
                     Text("Choose an asset to prepare it for placement.")
                         .foregroundStyle(.secondary)
@@ -86,6 +99,7 @@ struct AssetCatalogView: View {
 private struct AssetCard: View {
     let definition: AssetDefinition
     let isSelected: Bool
+    let isLoading: Bool
     let action: () -> Void
 
     var body: some View {
@@ -98,6 +112,16 @@ private struct AssetCard: View {
                     Image(systemName: definition.systemImageName)
                         .font(.system(size: 40, weight: .medium))
                         .foregroundStyle(.tint)
+
+                    if isLoading {
+                        RoundedRectangle(cornerRadius: 18)
+                            .fill(.black.opacity(0.28))
+
+                        ProgressView()
+                            .controlSize(.large)
+                            .tint(.white)
+                            .accessibilityLabel("Loading \(definition.title)")
+                    }
                 }
                 .frame(height: 140)
 

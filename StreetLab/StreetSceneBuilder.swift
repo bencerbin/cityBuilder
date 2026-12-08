@@ -55,18 +55,10 @@ struct StreetSceneBuilder {
                 to: preview
             )
         case .usdZ:
-            // The preview is initially procedural so placement remains
-            // immediate; SceneRuntime swaps in the imported model when it is
-            // loaded from the app bundle.
-            let fallback = Entity()
-            fallback.name = "ImportedPreviewFallback"
-            addPreviewApartmentBlock(
-                to: fallback,
-                size: session.size,
-                color: definition.defaultColor,
-                opacity: opacity
-            )
-            preview.addChild(fallback)
+            // USDZ assets are preloaded before placement begins. Keeping this
+            // container empty avoids showing a misleading procedural stand-in
+            // while the real model is still loading.
+            break
         }
 
         return preview
@@ -130,15 +122,7 @@ struct StreetSceneBuilder {
         case .warmMidRise:
             addWarmMidRise(to: entity, size: object.size, color: object.color)
         case .apartmentBlock:
-            if object.assetID != nil {
-                // Keep a visible fallback while the imported USDZ is loading.
-                // The runtime replaces this container's visibility after the
-                // resource is available.
-                let fallback = Entity()
-                fallback.name = "ImportedModelFallback"
-                addApartmentBlock(to: fallback, size: object.size, color: object.color)
-                entity.addChild(fallback)
-            } else {
+            if object.assetID == nil {
                 addApartmentBlock(to: entity, size: object.size, color: object.color)
             }
         case .tree:

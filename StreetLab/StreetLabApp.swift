@@ -5,13 +5,19 @@ struct StreetLabApp: App {
     @State private var immersionStyle: ImmersionStyle = .mixed
     @StateObject private var sceneStore: SceneStore
     @StateObject private var placementStore: PlacementStore
+    private let importedAssetStore: ImportedAssetStore
 
     init() {
         let sceneStore = SceneStore()
+        let importedAssetStore = ImportedAssetStore()
         _sceneStore = StateObject(wrappedValue: sceneStore)
         _placementStore = StateObject(
-            wrappedValue: PlacementStore(sceneStore: sceneStore)
+            wrappedValue: PlacementStore(
+                sceneStore: sceneStore,
+                assetStore: importedAssetStore
+            )
         )
+        self.importedAssetStore = importedAssetStore
     }
 
     var body: some Scene {
@@ -26,7 +32,10 @@ struct StreetLabApp: App {
         }
 
         ImmersiveSpace(id: "StreetLabSpace") {
-            StreetImmersiveView(sceneStore: sceneStore)
+            StreetImmersiveView(
+                sceneStore: sceneStore,
+                assetStore: importedAssetStore
+            )
                 .environmentObject(placementStore)
         }
         .immersionStyle(selection: $immersionStyle, in: .mixed)

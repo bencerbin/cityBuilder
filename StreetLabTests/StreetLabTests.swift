@@ -1,4 +1,5 @@
 import XCTest
+import RealityKit
 @testable import StreetLab
 
 final class StreetLayoutTests: XCTestCase {
@@ -161,6 +162,68 @@ final class AssetCatalogTests: XCTestCase {
     }
 }
 
+@MainActor
+final class ImportedAssetStoreTests: XCTestCase {
+    func testConcurrentRequestsShareOneLoad() async throws {
+        var loadCount = 0
+        let store = ImportedAssetStore(loader: { _ in
+            loadCount += 1
+            try await Task.sleep(nanoseconds: 25_000_000)
+            return Entity()
+        })
+
+        async let first = store.instance(named: "ApartmentBlockLOD2")
+        async let second = store.instance(named: "ApartmentBlockLOD2")
+        _ = try await (first, second)
+
+        XCTAssertEqual(loadCount, 1)
+    }
+
+    func testCachedInstancesAreIndependentClones() async throws {
+        let store = ImportedAssetStore(loader: { _ in Entity() })
+
+        let first = try await store.instance(named: "ApartmentBlockLOD2")
+        let second = try await store.instance(named: "ApartmentBlockLOD2")
+
+        XCTAssertFalse(first === second)
+    }
+}
+
+@MainActor
+final class StreetSceneBuilderTests: XCTestCase {
+    func testImportedApartmentStartsWithoutProceduralFallback() {
+        let registry = EntityRegistry()
+        let root = Entity()
+        let object = UrbanObject(
+            kind: .apartmentBlock,
+            assetID: "building.apartment.block",
+            position: .zero,
+            size: [6, 10.2, 9.8],
+            color: .warmBuilding
+        )
+
+        let entity = StreetSceneBuilder(registry: registry).add(object, to: root)
+
+        XCTAssertNil(entity.findEntity(named: "ImportedModelFallback"))
+        XCTAssertNil(entity.findEntity(named: "ImportedModel"))
+    }
+
+    func testProceduralApartmentStillBuildsImmediately() {
+        let registry = EntityRegistry()
+        let root = Entity()
+        let object = UrbanObject(
+            kind: .apartmentBlock,
+            position: .zero,
+            size: [6, 10.2, 9.8],
+            color: .warmBuilding
+        )
+
+        let entity = StreetSceneBuilder(registry: registry).add(object, to: root)
+
+        XCTAssertNotNil(entity.findEntity(named: "ApartmentBlockMass"))
+    }
+}
+
 final class SceneDocumentTests: XCTestCase {
     func testSceneDocumentRoundTripsThroughJSON() throws {
         let document = SceneDocument()
@@ -244,15 +307,84 @@ final class PlacementStoreTests: XCTestCase {
         XCTAssertEqual(sceneStore.object(with: objectID!)?.kind, .warmMidRise)
     }
 
-    func testApartmentBlockCatalogItemKeepsItsImportedAssetIdentity() {
+    func testApartmentBlockCatalogItemKeepsItsImportedAssetIdentity() async {
         let sceneStore = SceneStore()
-        let placementStore = PlacementStore(sceneStore: sceneStore)
+        let placementStore = PlacementStore(
+            sceneStore: sceneStore,
+            assetStore: ImportedAssetStore(loader: { _ in Entity() })
+        )
 
         placementStore.beginPlacement(for: "building.apartment.block", at: [2, 7, 3])
+        await placementStore.waitForCurrentLoad()
         let objectID = placementStore.commitPlacement()
 
         XCTAssertEqual(sceneStore.object(with: objectID!)?.kind, .apartmentBlock)
         XCTAssertEqual(sceneStore.object(with: objectID!)?.assetID, "building.apartment.block")
+    }
+
+    func testImportedAssetWaitsBeforeEnteringPlacement() async {
+        let sceneStore = SceneStore()
+        let placementStore = PlacementStore(
+            sceneStore: sceneStore,
+            assetStore: ImportedAssetStore(loader: { _ in
+                try await Task.sleep(nanoseconds: 50_000_000)
+                return Entity()
+            })
+        )
+
+        placementStore.beginPlacement(for: "building.apartment.block")
+
+        XCTAssertEqual(placementStore.state, .loading)
+        XCTAssertTrue(placementStore.isLoading)
+        XCTAssertFalse(placementStore.isPlacing)
+        XCTAssertNil(placementStore.session)
+        XCTAssertEqual(placementStore.activeDefinitionID, "building.apartment.block")
+
+        await placementStore.waitForCurrentLoad()
+
+        XCTAssertEqual(placementStore.state, .placing)
+        XCTAssertFalse(placementStore.isLoading)
+        XCTAssertTrue(placementStore.isPlacing)
+        XCTAssertNotNil(placementStore.session)
+    }
+
+    func testFailedImportedAssetDoesNotEnterPlacement() async {
+        enum TestError: Error { case unavailable }
+
+        let sceneStore = SceneStore()
+        let placementStore = PlacementStore(
+            sceneStore: sceneStore,
+            assetStore: ImportedAssetStore(loader: { _ in throw TestError.unavailable })
+        )
+
+        placementStore.beginPlacement(for: "building.apartment.block")
+        await placementStore.waitForCurrentLoad()
+
+        XCTAssertEqual(placementStore.state, .idle)
+        XCTAssertFalse(placementStore.isPlacing)
+        XCTAssertNil(placementStore.session)
+        XCTAssertNotNil(placementStore.loadError)
+    }
+
+    func testCancelingWhileImportedAssetLoadsPreventsLatePlacement() async {
+        let sceneStore = SceneStore()
+        let placementStore = PlacementStore(
+            sceneStore: sceneStore,
+            assetStore: ImportedAssetStore(loader: { _ in
+                try await Task.sleep(nanoseconds: 50_000_000)
+                return Entity()
+            })
+        )
+
+        placementStore.beginPlacement(for: "building.apartment.block")
+        XCTAssertTrue(placementStore.isLoading)
+
+        placementStore.cancelPlacement()
+        try? await Task.sleep(nanoseconds: 75_000_000)
+
+        XCTAssertEqual(placementStore.state, .idle)
+        XCTAssertNil(placementStore.session)
+        XCTAssertNil(placementStore.activeDefinitionID)
     }
 
     func testDraggingUpdatesPreviewWithoutChangingScene() {

@@ -4,8 +4,13 @@ import SwiftUI
 struct StreetImmersiveView: View {
     @ObservedObject var sceneStore: SceneStore
     @EnvironmentObject private var placementStore: PlacementStore
-    @StateObject private var runtime = SceneRuntime()
+    @StateObject private var runtime: SceneRuntime
     @State private var manipulationSession: ManipulationSession?
+
+    init(sceneStore: SceneStore, assetStore: ImportedAssetStore) {
+        self.sceneStore = sceneStore
+        _runtime = StateObject(wrappedValue: SceneRuntime(assetStore: assetStore))
+    }
 
     var body: some View {
         RealityView { content in
@@ -216,6 +221,7 @@ struct StreetImmersiveView: View {
 
 @MainActor
 private final class SceneRuntime: ObservableObject {
+    private let assetStore: ImportedAssetStore
     private let registry = EntityRegistry()
     private var root: Entity?
     private var selectedObjectID: UUID?
@@ -226,6 +232,10 @@ private final class SceneRuntime: ObservableObject {
     private var placementPreviewDefinitionID: String?
     private var placementPreviewSize: SIMD3<Float>?
     private var loadingImportedModelKeys = Set<String>()
+
+    init(assetStore: ImportedAssetStore) {
+        self.assetStore = assetStore
+    }
 
     var rootEntity: Entity? {
         root
@@ -305,7 +315,7 @@ private final class SceneRuntime: ObservableObject {
                     into: preview,
                     scale: scale(for: session.size, relativeTo: definition.defaultSize),
                     key: "preview-\(session.id.uuidString)",
-                    fallbackName: "ImportedPreviewFallback"
+                    opacity: 0.42
                 )
             }
         } else {
@@ -337,8 +347,7 @@ private final class SceneRuntime: ObservableObject {
             resourceName: resourceName,
             into: entity,
             scale: scale(for: object.size, relativeTo: definition.defaultSize),
-            key: "object-\(object.id.uuidString)",
-            fallbackName: "ImportedModelFallback"
+            key: "object-\(object.id.uuidString)"
         )
     }
 
@@ -347,26 +356,54 @@ private final class SceneRuntime: ObservableObject {
         into parent: Entity,
         scale: SIMD3<Float>,
         key: String,
-        fallbackName: String?
+        opacity: Float? = nil
     ) {
         guard loadingImportedModelKeys.insert(key).inserted else { return }
+        let assetStore = assetStore
 
         Task { @MainActor [weak self, weak parent] in
             defer { self?.loadingImportedModelKeys.remove(key) }
 
             do {
-                let imported = try await Entity(named: resourceName, in: .main)
+                let imported = try await assetStore.instance(named: resourceName)
                 imported.name = "ImportedModel"
                 imported.scale = scale
-                parent?.addChild(imported)
-                if let fallbackName {
-                    parent?.findEntity(named: fallbackName)?.isEnabled = false
+                if let opacity {
+                    self?.applyOpacity(opacity, recursivelyTo: imported)
                 }
+                parent?.addChild(imported)
             } catch {
-                // The procedural fallback remains visible if the resource is
-                // missing or fails to load on a particular SDK/runtime.
+                // PlacementStore preloads imported assets before placement can
+                // begin, so a failed preview load should remain empty rather
+                // than showing a misleading procedural stand-in.
                 print("StreetLab could not load \(resourceName): \(error)")
             }
+        }
+    }
+
+    /// Imported USDZ files can contain ModelComponents several levels below
+    /// their root entity. Walk the whole hierarchy so every mesh receives the
+    /// same preview blending mode while preserving its original textures.
+    private func applyOpacity(_ opacity: Float, recursivelyTo entity: Entity) {
+        if var model = entity.components[ModelComponent.self] {
+            model.materials = model.materials.map { material in
+                if var material = material as? UnlitMaterial {
+                    material.blending = .transparent(opacity: .init(floatLiteral: opacity))
+                    return material
+                }
+
+                if var material = material as? PhysicallyBasedMaterial {
+                    material.blending = .transparent(opacity: .init(floatLiteral: opacity))
+                    return material
+                }
+
+                return material
+            }
+            entity.components.set(model)
+        }
+
+        for child in entity.children {
+            applyOpacity(opacity, recursivelyTo: child)
         }
     }
 

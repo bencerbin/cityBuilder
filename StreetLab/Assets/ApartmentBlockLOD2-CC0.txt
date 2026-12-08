@@ -1,9 +1,9 @@
-Apartment Block, LOD2
+Apartment Building, low-poly USDZ
 
-Source: https://tevy.dev/models/apartment-block
-License: CC0 1.0 Universal
+Source: https://polymolly.dev/model/apartment-building
+License: Poly Molly Free License
 
-The source page lists this LOD2 asset at 836 triangles. The USDZ in this
-folder is a conversion of its meshopt-compressed geometry for use with
-RealityKit. The conversion retains the geometry and uses a neutral USD Preview
-Surface material so the asset remains lightweight and editable.
+The source publishes this model directly as USDZ at 2,560 triangles and
+6 × 9.8 × 10.2 m. The archive includes its geometry and PNG textures.
+Commercial use is permitted under the source license; attribution is not
+required. The raw asset must not be redistributed as a standalone model.

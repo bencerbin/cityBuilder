@@ -7,5 +7,6 @@ import Foundation
 /// the app is currently in placement mode.
 enum PlacementState: String, Codable, Equatable {
     case idle
+    case loading
     case placing
 }
