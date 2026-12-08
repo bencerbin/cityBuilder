@@ -157,6 +157,7 @@ final class AssetCatalogTests: XCTestCase {
         XCTAssertEqual(ids.count, Set(ids).count)
         XCTAssertNotNil(AssetCatalog.definition(withID: "building.warm"))
         XCTAssertNotNil(AssetCatalog.definition(withID: "building.warm.midrise"))
+        XCTAssertNotNil(AssetCatalog.definition(withID: "building.apartment.block"))
     }
 }
 
@@ -241,6 +242,17 @@ final class PlacementStoreTests: XCTestCase {
         let objectID = placementStore.commitPlacement()
 
         XCTAssertEqual(sceneStore.object(with: objectID!)?.kind, .warmMidRise)
+    }
+
+    func testApartmentBlockCatalogItemKeepsItsImportedAssetIdentity() {
+        let sceneStore = SceneStore()
+        let placementStore = PlacementStore(sceneStore: sceneStore)
+
+        placementStore.beginPlacement(for: "building.apartment.block", at: [2, 7, 3])
+        let objectID = placementStore.commitPlacement()
+
+        XCTAssertEqual(sceneStore.object(with: objectID!)?.kind, .apartmentBlock)
+        XCTAssertEqual(sceneStore.object(with: objectID!)?.assetID, "building.apartment.block")
     }
 
     func testDraggingUpdatesPreviewWithoutChangingScene() {

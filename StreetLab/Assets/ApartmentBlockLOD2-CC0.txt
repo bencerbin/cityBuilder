@@ -1,0 +1,9 @@
+Apartment Block, LOD2
+
+Source: https://tevy.dev/models/apartment-block
+License: CC0 1.0 Universal
+
+The source page lists this LOD2 asset at 836 triangles. The USDZ in this
+folder is a conversion of its meshopt-compressed geometry for use with
+RealityKit. The conversion retains the geometry and uses a neutral USD Preview
+Surface material so the asset remains lightweight and editable.

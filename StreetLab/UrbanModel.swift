@@ -44,12 +44,16 @@ struct StreetLayout: Codable {
 }
 
 enum UrbanObjectKind: String, Codable {
-    case building, warmMidRise, tree, bench, sidewalk, road
+    case building, warmMidRise, apartmentBlock, tree, bench, sidewalk, road
 }
 
 struct UrbanObject: Identifiable, Codable {
     let id: UUID
     var kind: UrbanObjectKind
+    /// Optional catalogue identity for imported or future asset-backed objects.
+    /// The renderer can use this to load a model without putting RealityKit
+    /// types into the canonical scene document.
+    var assetID: String?
     var position: SIMD3<Float>
     var size: SIMD3<Float>
     var rotation: Float = 0
@@ -58,6 +62,7 @@ struct UrbanObject: Identifiable, Codable {
     init(
         id: UUID = UUID(),
         kind: UrbanObjectKind,
+        assetID: String? = nil,
         position: SIMD3<Float>,
         size: SIMD3<Float>,
         rotation: Float = 0,
@@ -65,6 +70,7 @@ struct UrbanObject: Identifiable, Codable {
     ) {
         self.id = id
         self.kind = kind
+        self.assetID = assetID
         self.position = position
         self.size = size
         self.rotation = rotation

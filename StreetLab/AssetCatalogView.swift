@@ -139,6 +139,7 @@ private extension AssetDefinition {
         switch source {
         case .procedural(.building): return "building.2"
         case .procedural(.warmMidRise): return "building.2.crop.circle"
+        case .procedural(.apartmentBlock): return "building.2.crop.circle.fill"
         case .procedural(.tree): return "tree"
         case .procedural(.bench): return "chair.lounge"
         case .procedural(.sidewalk), .procedural(.road): return "square.grid.3x3"

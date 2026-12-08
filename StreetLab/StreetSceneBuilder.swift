@@ -55,7 +55,18 @@ struct StreetSceneBuilder {
                 to: preview
             )
         case .usdZ:
-            return nil
+            // The preview is initially procedural so placement remains
+            // immediate; SceneRuntime swaps in the imported model when it is
+            // loaded from the app bundle.
+            let fallback = Entity()
+            fallback.name = "ImportedPreviewFallback"
+            addPreviewApartmentBlock(
+                to: fallback,
+                size: session.size,
+                color: definition.defaultColor,
+                opacity: opacity
+            )
+            preview.addChild(fallback)
         }
 
         return preview
@@ -118,6 +129,18 @@ struct StreetSceneBuilder {
             addBox(name: "Building", size: object.size, position: .zero, color: object.color, to: entity)
         case .warmMidRise:
             addWarmMidRise(to: entity, size: object.size, color: object.color)
+        case .apartmentBlock:
+            if object.assetID != nil {
+                // Keep a visible fallback while the imported USDZ is loading.
+                // The runtime replaces this container's visibility after the
+                // resource is available.
+                let fallback = Entity()
+                fallback.name = "ImportedModelFallback"
+                addApartmentBlock(to: fallback, size: object.size, color: object.color)
+                entity.addChild(fallback)
+            } else {
+                addApartmentBlock(to: entity, size: object.size, color: object.color)
+            }
         case .tree:
             let trunk = ModelEntity(mesh: .generateCylinder(height: object.size.y, radius: object.size.x * 0.18), materials: [material(.trunk)])
             trunk.position.y = object.size.y / 2
@@ -152,6 +175,8 @@ struct StreetSceneBuilder {
             addPreviewBox(size: size, color: color, opacity: opacity, to: parent)
         case .warmMidRise:
             addPreviewWarmMidRise(to: parent, size: size, color: color, opacity: opacity)
+        case .apartmentBlock:
+            addPreviewApartmentBlock(to: parent, size: size, color: color, opacity: opacity)
         case .tree:
             let trunk = ModelEntity(
                 mesh: .generateCylinder(height: size.y, radius: size.x * 0.18),
@@ -275,11 +300,144 @@ struct StreetSceneBuilder {
         addPreviewBox(size: [size.x * 0.34, 0.16, 0.75], position: [0, -size.y / 2 + floorHeight * 0.9, frontZ + 0.35], color: .tree, opacity: opacity, to: parent)
     }
 
+    /// A richer apartment-block archetype inspired by modular five-story
+    /// residential buildings: repeated bays, balconies, pilasters, a plinth,
+    /// parapet, and a small rooftop volume.
+    private func addApartmentBlock(
+        to parent: Entity,
+        size: SIMD3<Float>,
+        color: UrbanColor
+    ) {
+        let floorCount = 5
+        let bodyHeight = size.y * 0.88
+        let floorHeight = bodyHeight / Float(floorCount)
+        let frontZ = size.z / 2 + 0.05
+        let columnCount = 6
+        let columnSpacing = size.x / Float(columnCount + 1)
+        let windowWidth = min(size.x * 0.105, 0.72)
+        let windowHeight = min(floorHeight * 0.52, 1.15)
+
+        addBox(name: "ApartmentBlockMass", size: [size.x, bodyHeight, size.z], position: [0, -size.y / 2 + bodyHeight / 2, 0], color: color, to: parent)
+        addBox(name: "ApartmentBlockPlinth", size: [size.x * 1.04, 0.34, size.z * 1.04], position: [0, -size.y / 2 + 0.17, 0], color: .trim, to: parent)
+
+        for floor in 0..<floorCount {
+            let y = -size.y / 2 + floorHeight * (Float(floor) + 0.5)
+
+            for column in 0..<columnCount {
+                let x = -size.x / 2 + columnSpacing * Float(column + 1)
+                addBox(name: "ApartmentWindowFront", size: [windowWidth, windowHeight, 0.08], position: [x, y, frontZ], color: .window, to: parent)
+                addBox(name: "ApartmentWindowBack", size: [windowWidth, windowHeight, 0.08], position: [x, y, -frontZ], color: .window, to: parent)
+            }
+
+            if floor > 0 && floor < floorCount - 1 {
+                for column in stride(from: 1, through: columnCount, by: 2) {
+                    let x = -size.x / 2 + columnSpacing * Float(column)
+                    addBalcony(to: parent, x: x, y: y, frontZ: frontZ)
+                }
+            }
+
+            if floor > 0 {
+                addBox(name: "ApartmentFloorBand", size: [size.x * 1.01, 0.06, size.z * 1.01], position: [0, y - floorHeight / 2, 0], color: .trim, to: parent)
+            }
+        }
+
+        for column in 1...4 {
+            let x = -size.x / 2 + size.x * Float(column) / 5
+            addBox(name: "ApartmentPilaster", size: [0.12, bodyHeight, 0.14], position: [x, -size.y / 2 + bodyHeight / 2, frontZ + 0.02], color: .trim, to: parent)
+        }
+
+        addBox(name: "ApartmentRoofParapet", size: [size.x * 1.04, 0.3, size.z * 1.04], position: [0, size.y / 2 - 0.15, 0], color: .trim, to: parent)
+        addBox(name: "ApartmentRoofVolume", size: [size.x * 0.3, 0.7, size.z * 0.36], position: [0, size.y / 2 + 0.35, 0], color: color, to: parent)
+
+        let entryHeight = floorHeight * 0.72
+        addBox(name: "ApartmentEntry", size: [size.x * 0.18, entryHeight, 0.1], position: [0, -size.y / 2 + entryHeight / 2 + 0.04, frontZ + 0.04], color: .window, to: parent)
+        addBox(name: "ApartmentEntryCanopy", size: [size.x * 0.3, 0.16, 0.9], position: [0, -size.y / 2 + floorHeight * 0.9, frontZ + 0.42], color: .tree, to: parent)
+    }
+
+    private func addBalcony(
+        to parent: Entity,
+        x: Float,
+        y: Float,
+        frontZ: Float
+    ) {
+        addBox(name: "BalconySlab", size: [1.35, 0.12, 1.0], position: [x, y - 0.18, frontZ + 0.42], color: .trim, to: parent)
+        addBox(name: "BalconyRailTop", size: [1.35, 0.08, 0.08], position: [x, y + 0.48, frontZ + 0.88], color: .trim, to: parent)
+        addBox(name: "BalconyRailLeft", size: [0.08, 0.7, 0.08], position: [x - 0.64, y + 0.15, frontZ + 0.88], color: .trim, to: parent)
+        addBox(name: "BalconyRailRight", size: [0.08, 0.7, 0.08], position: [x + 0.64, y + 0.15, frontZ + 0.88], color: .trim, to: parent)
+    }
+
+    private func addPreviewApartmentBlock(
+        to parent: Entity,
+        size: SIMD3<Float>,
+        color: UrbanColor,
+        opacity: Float
+    ) {
+        let floorCount = 5
+        let bodyHeight = size.y * 0.88
+        let floorHeight = bodyHeight / Float(floorCount)
+        let frontZ = size.z / 2 + 0.05
+        let columnCount = 6
+        let columnSpacing = size.x / Float(columnCount + 1)
+        let windowWidth = min(size.x * 0.105, 0.72)
+        let windowHeight = min(floorHeight * 0.52, 1.15)
+
+        addPreviewBox(size: [size.x, bodyHeight, size.z], position: [0, -size.y / 2 + bodyHeight / 2, 0], color: color, opacity: opacity, to: parent)
+        addPreviewBox(size: [size.x * 1.04, 0.34, size.z * 1.04], position: [0, -size.y / 2 + 0.17, 0], color: .trim, opacity: opacity, to: parent)
+
+        for floor in 0..<floorCount {
+            let y = -size.y / 2 + floorHeight * (Float(floor) + 0.5)
+
+            for column in 0..<columnCount {
+                let x = -size.x / 2 + columnSpacing * Float(column + 1)
+                addPreviewBox(size: [windowWidth, windowHeight, 0.08], position: [x, y, frontZ], color: .window, opacity: opacity, to: parent)
+                addPreviewBox(size: [windowWidth, windowHeight, 0.08], position: [x, y, -frontZ], color: .window, opacity: opacity, to: parent)
+            }
+
+            if floor > 0 && floor < floorCount - 1 {
+                for column in stride(from: 1, through: columnCount, by: 2) {
+                    let x = -size.x / 2 + columnSpacing * Float(column)
+                    addPreviewBalcony(to: parent, x: x, y: y, frontZ: frontZ, opacity: opacity)
+                }
+            }
+
+            if floor > 0 {
+                addPreviewBox(size: [size.x * 1.01, 0.06, size.z * 1.01], position: [0, y - floorHeight / 2, 0], color: .trim, opacity: opacity, to: parent)
+            }
+        }
+
+        for column in 1...4 {
+            let x = -size.x / 2 + size.x * Float(column) / 5
+            addPreviewBox(size: [0.12, bodyHeight, 0.14], position: [x, -size.y / 2 + bodyHeight / 2, frontZ + 0.02], color: .trim, opacity: opacity, to: parent)
+        }
+
+        addPreviewBox(size: [size.x * 1.04, 0.3, size.z * 1.04], position: [0, size.y / 2 - 0.15, 0], color: .trim, opacity: opacity, to: parent)
+        addPreviewBox(size: [size.x * 0.3, 0.7, size.z * 0.36], position: [0, size.y / 2 + 0.35, 0], color: color, opacity: opacity, to: parent)
+
+        let entryHeight = floorHeight * 0.72
+        addPreviewBox(size: [size.x * 0.18, entryHeight, 0.1], position: [0, -size.y / 2 + entryHeight / 2 + 0.04, frontZ + 0.04], color: .window, opacity: opacity, to: parent)
+        addPreviewBox(size: [size.x * 0.3, 0.16, 0.9], position: [0, -size.y / 2 + floorHeight * 0.9, frontZ + 0.42], color: .tree, opacity: opacity, to: parent)
+    }
+
+    private func addPreviewBalcony(
+        to parent: Entity,
+        x: Float,
+        y: Float,
+        frontZ: Float,
+        opacity: Float
+    ) {
+        addPreviewBox(size: [1.35, 0.12, 1.0], position: [x, y - 0.18, frontZ + 0.42], color: .trim, opacity: opacity, to: parent)
+        addPreviewBox(size: [1.35, 0.08, 0.08], position: [x, y + 0.48, frontZ + 0.88], color: .trim, opacity: opacity, to: parent)
+        addPreviewBox(size: [0.08, 0.7, 0.08], position: [x - 0.64, y + 0.15, frontZ + 0.88], color: .trim, opacity: opacity, to: parent)
+        addPreviewBox(size: [0.08, 0.7, 0.08], position: [x + 0.64, y + 0.15, frontZ + 0.88], color: .trim, opacity: opacity, to: parent)
+    }
+
     private func interactionShape(for object: UrbanObject) -> ShapeResource {
         switch object.kind {
         case .building:
             return .generateBox(size: object.size)
         case .warmMidRise:
+            return .generateBox(size: object.size)
+        case .apartmentBlock:
             return .generateBox(size: object.size)
         case .tree:
             return .generateBox(size: [object.size.x * 2.2, object.size.y * 3.0, object.size.z * 2.2])

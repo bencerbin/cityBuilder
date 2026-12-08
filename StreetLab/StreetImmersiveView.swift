@@ -225,6 +225,7 @@ private final class SceneRuntime: ObservableObject {
     private var placementPreviewSessionID: UUID?
     private var placementPreviewDefinitionID: String?
     private var placementPreviewSize: SIMD3<Float>?
+    private var loadingImportedModelKeys = Set<String>()
 
     var rootEntity: Entity? {
         root
@@ -259,6 +260,7 @@ private final class SceneRuntime: ObservableObject {
 
             entity.position = object.position
             entity.orientation = simd_quatf(angle: object.rotation, axis: [0, 1, 0])
+            loadImportedModelIfNeeded(for: object, into: entity)
         }
 
         if
@@ -296,6 +298,16 @@ private final class SceneRuntime: ObservableObject {
             placementPreviewSessionID = session.id
             placementPreviewDefinitionID = definition.id
             placementPreviewSize = session.size
+
+            if case .usdZ(let resourceName) = definition.source {
+                loadImportedModel(
+                    resourceName: resourceName,
+                    into: preview,
+                    scale: scale(for: session.size, relativeTo: definition.defaultSize),
+                    key: "preview-\(session.id.uuidString)",
+                    fallbackName: "ImportedPreviewFallback"
+                )
+            }
         } else {
             placementPreview?.position = session.position
             placementPreview?.orientation = simd_quatf(
@@ -311,6 +323,62 @@ private final class SceneRuntime: ObservableObject {
         placementPreviewSessionID = nil
         placementPreviewDefinitionID = nil
         placementPreviewSize = nil
+    }
+
+    private func loadImportedModelIfNeeded(for object: UrbanObject, into entity: Entity) {
+        guard
+            let assetID = object.assetID,
+            let definition = AssetCatalog.definition(withID: assetID),
+            case .usdZ(let resourceName) = definition.source,
+            entity.findEntity(named: "ImportedModel") == nil
+        else { return }
+
+        loadImportedModel(
+            resourceName: resourceName,
+            into: entity,
+            scale: scale(for: object.size, relativeTo: definition.defaultSize),
+            key: "object-\(object.id.uuidString)",
+            fallbackName: "ImportedModelFallback"
+        )
+    }
+
+    private func loadImportedModel(
+        resourceName: String,
+        into parent: Entity,
+        scale: SIMD3<Float>,
+        key: String,
+        fallbackName: String?
+    ) {
+        guard loadingImportedModelKeys.insert(key).inserted else { return }
+
+        Task { @MainActor [weak self, weak parent] in
+            defer { self?.loadingImportedModelKeys.remove(key) }
+
+            do {
+                let imported = try await Entity(named: resourceName, in: .main)
+                imported.name = "ImportedModel"
+                imported.scale = scale
+                parent?.addChild(imported)
+                if let fallbackName {
+                    parent?.findEntity(named: fallbackName)?.isEnabled = false
+                }
+            } catch {
+                // The procedural fallback remains visible if the resource is
+                // missing or fails to load on a particular SDK/runtime.
+                print("StreetLab could not load \(resourceName): \(error)")
+            }
+        }
+    }
+
+    private func scale(
+        for size: SIMD3<Float>,
+        relativeTo baseSize: SIMD3<Float>
+    ) -> SIMD3<Float> {
+        SIMD3(
+            size.x / max(baseSize.x, 0.001),
+            size.y / max(baseSize.y, 0.001),
+            size.z / max(baseSize.z, 0.001)
+        )
     }
 
     func objectID(for entity: Entity) -> UUID? {

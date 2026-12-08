@@ -37,17 +37,15 @@ final class PlacementStore: ObservableObject {
         return definitionsByID[activeDefinitionID]
     }
 
-    /// The current catalog item can be committed as a canonical UrbanObject.
-    /// Imported and street-layout sources are catalogued now, but their
-    /// placement renderers are intentionally deferred.
+    /// The current catalogue item can be committed as a canonical UrbanObject.
+    /// Imported assets retain their catalogue ID so the RealityKit layer can
+    /// load the matching resource without changing the portable scene model.
     var canCommitCurrentPlacement: Bool {
         guard let definition = activeDefinition else { return false }
 
         switch definition.source {
-        case .procedural, .proceduralStreet:
+        case .procedural, .proceduralStreet, .usdZ:
             return session?.isValid == true
-        case .usdZ:
-            return false
         }
     }
 
@@ -124,7 +122,7 @@ final class PlacementStore: ObservableObject {
     }
 
     /// Converts the transient session into a stable scene object when the
-    /// selected asset has a renderer-backed procedural representation.
+    /// selected asset has a renderer-backed representation.
     @discardableResult
     func commitPlacement() -> UUID? {
         guard
@@ -145,7 +143,7 @@ final class PlacementStore: ObservableObject {
         switch definition.source {
         case .procedural(.building):
             return [0, definition.defaultSize.y / 2, 0]
-        case .procedural(.warmMidRise), .procedural(.tree), .procedural(.sidewalk), .procedural(.road), .proceduralStreet, .usdZ:
+        case .procedural(.warmMidRise), .procedural(.apartmentBlock), .procedural(.tree), .procedural(.sidewalk), .procedural(.road), .proceduralStreet, .usdZ:
             return .zero
         case .procedural(.bench):
             return [0, definition.defaultSize.y / 2, 0]
@@ -157,20 +155,28 @@ final class PlacementStore: ObservableObject {
         session: PlacementSession
     ) -> UrbanObject? {
         let kind: UrbanObjectKind
+        let assetID: String?
 
         switch definition.source {
         case .procedural(let proceduralKind):
             kind = proceduralKind
+            assetID = nil
         case .proceduralStreet(.sidewalk):
             kind = .sidewalk
+            assetID = nil
         case .proceduralStreet(.road):
             kind = .road
+            assetID = nil
         case .usdZ:
-            return nil
+            // Imported building geometry still participates in the same
+            // canonical object system. The asset ID selects its renderer.
+            kind = .apartmentBlock
+            assetID = definition.id
         }
 
         return UrbanObject(
             kind: kind,
+            assetID: assetID,
             position: session.position,
             size: session.size,
             rotation: session.rotation,
