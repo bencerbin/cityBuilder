@@ -138,8 +138,10 @@ private extension AssetDefinition {
     var systemImageName: String {
         switch source {
         case .procedural(.building): return "building.2"
+        case .procedural(.warmMidRise): return "building.2.crop.circle"
         case .procedural(.tree): return "tree"
         case .procedural(.bench): return "chair.lounge"
+        case .procedural(.sidewalk), .procedural(.road): return "square.grid.3x3"
         case .proceduralStreet(.sidewalk): return "square.grid.3x3"
         case .proceduralStreet(.road): return "road.lanes"
         case .usdZ: return "cube"

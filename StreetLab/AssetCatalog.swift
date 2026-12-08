@@ -59,6 +59,16 @@ enum AssetCatalog {
             previewName: nil
         ),
         AssetDefinition(
+            id: "building.warm.midrise",
+            title: "Warm Mid-Rise",
+            category: .buildings,
+            subcategoryID: nil,
+            source: .procedural(.warmMidRise),
+            defaultSize: [8.0, 13.0, 8.0],
+            defaultColor: .warmBuilding,
+            previewName: nil
+        ),
+        AssetDefinition(
             id: "plant.tree.standard",
             title: "Street Tree",
             category: .plants,

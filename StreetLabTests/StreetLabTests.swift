@@ -21,6 +21,41 @@ final class StreetLayoutTests: XCTestCase {
         XCTAssertTrue(kinds.contains(.tree))
         XCTAssertTrue(kinds.contains(.bench))
     }
+
+    func testStreetBoundsContainBoundaryPointButRejectOutsidePoint() {
+        let layout = UrbanScene.demo.street
+
+        XCTAssertTrue(layout.contains([layout.totalWidth / 2, 0, layout.length / 2]))
+        XCTAssertFalse(layout.contains([layout.totalWidth / 2 + 0.01, 0, 0]))
+    }
+}
+
+final class PlacementSolverTests: XCTestCase {
+    func testResolvePreservesHeightAndMarksInteriorPointValid() {
+        let layout = UrbanScene.demo.street
+
+        let resolution = PlacementSolver.resolve(
+            point: [2, 99, 3],
+            in: layout,
+            preservingHeight: 4
+        )
+
+        XCTAssertEqual(resolution.position, [2, 4, 3])
+        XCTAssertTrue(resolution.isValid)
+    }
+
+    func testResolveMarksOutsidePointInvalid() {
+        let layout = UrbanScene.demo.street
+
+        let resolution = PlacementSolver.resolve(
+            point: [layout.totalWidth, 0, 0],
+            in: layout,
+            preservingHeight: 1
+        )
+
+        XCTAssertFalse(resolution.isValid)
+        XCTAssertEqual(resolution.position.y, 1, accuracy: 0.0001)
+    }
 }
 
 final class RotationSolverTests: XCTestCase {
@@ -121,6 +156,7 @@ final class AssetCatalogTests: XCTestCase {
 
         XCTAssertEqual(ids.count, Set(ids).count)
         XCTAssertNotNil(AssetCatalog.definition(withID: "building.warm"))
+        XCTAssertNotNil(AssetCatalog.definition(withID: "building.warm.midrise"))
     }
 }
 
@@ -182,14 +218,81 @@ final class PlacementStoreTests: XCTestCase {
         XCTAssertEqual(placementStore.state, .idle)
     }
 
-    func testStreetLayoutAssetRemainsUncommittableUntilRendererExists() {
+    func testStreetAssetCanBeCommittedAsAPlacedObject() {
+        let sceneStore = SceneStore()
+        let placementStore = PlacementStore(sceneStore: sceneStore)
+        let originalCount = sceneStore.proposedScene.objects.count
+
+        placementStore.beginPlacement(for: "street.road.standard", at: [1, 0, 2])
+
+        XCTAssertTrue(placementStore.canCommitCurrentPlacement)
+        let objectID = placementStore.commitPlacement()
+
+        XCTAssertNotNil(objectID)
+        XCTAssertEqual(sceneStore.proposedScene.objects.count, originalCount + 1)
+        XCTAssertEqual(sceneStore.object(with: objectID!)?.kind, .road)
+    }
+
+    func testWarmMidRiseCatalogItemCommitsItsProceduralKind() {
         let sceneStore = SceneStore()
         let placementStore = PlacementStore(sceneStore: sceneStore)
 
-        placementStore.beginPlacement(for: "street.road.standard")
+        placementStore.beginPlacement(for: "building.warm.midrise", at: [2, 6.5, 3])
+        let objectID = placementStore.commitPlacement()
 
-        XCTAssertFalse(placementStore.canCommitCurrentPlacement)
+        XCTAssertEqual(sceneStore.object(with: objectID!)?.kind, .warmMidRise)
+    }
+
+    func testDraggingUpdatesPreviewWithoutChangingScene() {
+        let sceneStore = SceneStore()
+        let placementStore = PlacementStore(sceneStore: sceneStore)
+        let originalCount = sceneStore.proposedScene.objects.count
+
+        placementStore.beginPlacement(for: "building.warm")
+        placementStore.updatePreview(
+            at: [2, 99, 3],
+            in: sceneStore.proposedScene.street
+        )
+
+        XCTAssertEqual(placementStore.session?.position, [2, 3, 3])
+        XCTAssertTrue(placementStore.session?.isValid == true)
+        XCTAssertEqual(sceneStore.proposedScene.objects.count, originalCount)
+        XCTAssertEqual(placementStore.state, .placing)
+    }
+
+    func testInvalidPreviewCannotCommit() {
+        let sceneStore = SceneStore()
+        let placementStore = PlacementStore(sceneStore: sceneStore)
+        let originalCount = sceneStore.proposedScene.objects.count
+        let outsidePoint: SIMD3<Float> = [sceneStore.proposedScene.street.totalWidth, 0, 0]
+
+        placementStore.beginPlacement(for: "building.warm")
+        placementStore.updatePreview(
+            at: outsidePoint,
+            in: sceneStore.proposedScene.street
+        )
+
+        XCTAssertFalse(placementStore.session?.isValid == true)
         XCTAssertNil(placementStore.commitPlacement())
-        XCTAssertEqual(sceneStore.proposedScene.objects.count, UrbanScene.demo.objects.count)
+        XCTAssertEqual(sceneStore.proposedScene.objects.count, originalCount)
+        XCTAssertEqual(placementStore.state, .placing)
+    }
+
+    func testExplicitCommitEndsPlacementAfterDrag() {
+        let sceneStore = SceneStore()
+        let placementStore = PlacementStore(sceneStore: sceneStore)
+        let originalCount = sceneStore.proposedScene.objects.count
+
+        placementStore.beginPlacement(for: "building.warm")
+        placementStore.updatePreview(
+            at: [2, 99, 3],
+            in: sceneStore.proposedScene.street
+        )
+        let objectID = placementStore.commitPlacement()
+
+        XCTAssertNotNil(objectID)
+        XCTAssertEqual(sceneStore.proposedScene.objects.count, originalCount + 1)
+        XCTAssertEqual(placementStore.state, .idle)
+        XCTAssertNil(placementStore.session)
     }
 }

@@ -18,10 +18,47 @@ struct StreetImmersiveView: View {
             )
         }
         .gesture(
-            TapGesture()
+            SpatialTapGesture(coordinateSpace: .global)
                 .targetedToAnyEntity()
                 .onEnded { value in
                     if runtime.isBackgroundSurface(value.entity) {
+                        if placementStore.isPlacing {
+                            guard let root = runtime.rootEntity else {
+                                placementStore.cancelPlacement()
+                                return
+                            }
+
+                            let convertedPoint = value.convert(
+                                value.location3D,
+                                from: .global,
+                                to: root
+                            )
+                            let tappedPoint = SIMD3<Float>(
+                                Float(convertedPoint.x),
+                                Float(convertedPoint.y),
+                                Float(convertedPoint.z)
+                            )
+
+                            placementStore.updatePreview(
+                                at: tappedPoint,
+                                in: sceneStore.proposedScene.street
+                            )
+
+                            if placementStore.session?.isValid == true {
+                                placementStore.commitPlacement()
+                            } else {
+                                placementStore.cancelPlacement()
+                            }
+                            sceneStore.selectedObjectID = nil
+                            return
+                        }
+
+                        sceneStore.selectedObjectID = nil
+                        return
+                    }
+
+                    if placementStore.isPlacing {
+                        placementStore.cancelPlacement()
                         sceneStore.selectedObjectID = nil
                         return
                     }
@@ -53,6 +90,30 @@ struct StreetImmersiveView: View {
             DragGesture(minimumDistance: 0, coordinateSpace: .global)
                 .targetedToAnyEntity()
                 .onChanged { value in
+                    if placementStore.isPlacing {
+                        guard
+                            runtime.isBackgroundSurface(value.entity),
+                            let root = runtime.rootEntity
+                        else { return }
+
+                        let convertedPoint = value.convert(
+                            value.location3D,
+                            from: .global,
+                            to: root
+                        )
+                        let draggedPoint = SIMD3<Float>(
+                            Float(convertedPoint.x),
+                            Float(convertedPoint.y),
+                            Float(convertedPoint.z)
+                        )
+
+                        placementStore.updatePreview(
+                            at: draggedPoint,
+                            in: sceneStore.proposedScene.street
+                        )
+                        return
+                    }
+
                     let axisHandle = runtime.axisHandle(for: value.entity)
                     let rotationHandle = runtime.rotationHandle(for: value.entity)
                     let objectID = rotationHandle?.objectID
@@ -140,6 +201,12 @@ struct StreetImmersiveView: View {
                     )
                 }
                 .onEnded { _ in
+                    if placementStore.isPlacing {
+                        // Dragging only updates the transient preview. A later
+                        // spatial tap is still required to commit it.
+                        return
+                    }
+
                     manipulationSession = nil
                     runtime.setActiveAxis(nil)
                 }
@@ -159,6 +226,10 @@ private final class SceneRuntime: ObservableObject {
     private var placementPreviewDefinitionID: String?
     private var placementPreviewSize: SIMD3<Float>?
 
+    var rootEntity: Entity? {
+        root
+    }
+
     func buildScene(from model: UrbanScene) -> Entity {
         if let root {
             return root
@@ -177,7 +248,15 @@ private final class SceneRuntime: ObservableObject {
 
     func synchronize(with model: UrbanScene) {
         for object in model.objects {
-            guard let entity = registry.entity(for: object.id) else { continue }
+            let entity: Entity
+
+            if let registeredEntity = registry.entity(for: object.id) {
+                entity = registeredEntity
+            } else {
+                guard let root else { continue }
+                entity = StreetSceneBuilder(registry: registry).add(object, to: root)
+            }
+
             entity.position = object.position
             entity.orientation = simd_quatf(angle: object.rotation, axis: [0, 1, 0])
         }

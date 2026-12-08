@@ -44,9 +44,9 @@ final class PlacementStore: ObservableObject {
         guard let definition = activeDefinition else { return false }
 
         switch definition.source {
-        case .procedural:
+        case .procedural, .proceduralStreet:
             return session?.isValid == true
-        case .proceduralStreet, .usdZ:
+        case .usdZ:
             return false
         }
     }
@@ -81,6 +81,22 @@ final class PlacementStore: ObservableObject {
     func updatePreviewPosition(_ position: SIMD3<Float>) {
         guard var session, state == .placing else { return }
         session.position = position
+        self.session = session
+    }
+
+    func updatePreview(
+        at point: SIMD3<Float>,
+        in layout: StreetLayout
+    ) {
+        guard var session, state == .placing else { return }
+
+        let resolution = PlacementSolver.resolve(
+            point: point,
+            in: layout,
+            preservingHeight: session.position.y
+        )
+        session.position = resolution.position
+        session.isValid = resolution.isValid
         self.session = session
     }
 
@@ -129,7 +145,7 @@ final class PlacementStore: ObservableObject {
         switch definition.source {
         case .procedural(.building):
             return [0, definition.defaultSize.y / 2, 0]
-        case .procedural(.tree), .proceduralStreet, .usdZ:
+        case .procedural(.warmMidRise), .procedural(.tree), .procedural(.sidewalk), .procedural(.road), .proceduralStreet, .usdZ:
             return .zero
         case .procedural(.bench):
             return [0, definition.defaultSize.y / 2, 0]
@@ -140,7 +156,16 @@ final class PlacementStore: ObservableObject {
         from definition: AssetDefinition,
         session: PlacementSession
     ) -> UrbanObject? {
-        guard case let .procedural(kind) = definition.source else {
+        let kind: UrbanObjectKind
+
+        switch definition.source {
+        case .procedural(let proceduralKind):
+            kind = proceduralKind
+        case .proceduralStreet(.sidewalk):
+            kind = .sidewalk
+        case .proceduralStreet(.road):
+            kind = .road
+        case .usdZ:
             return nil
         }
 

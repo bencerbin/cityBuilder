@@ -36,10 +36,15 @@ struct StreetLayout: Codable {
     var totalWidth: Float {
         2 * sidewalkWidth + 2 * parkingWidth + 2 * bikeLaneWidth + 2 * vehicleLaneWidth
     }
+
+    func contains(_ point: SIMD3<Float>) -> Bool {
+        abs(point.x) <= totalWidth / 2
+            && abs(point.z) <= length / 2
+    }
 }
 
 enum UrbanObjectKind: String, Codable {
-    case building, tree, bench
+    case building, warmMidRise, tree, bench, sidewalk, road
 }
 
 struct UrbanObject: Identifiable, Codable {
@@ -69,7 +74,7 @@ struct UrbanObject: Identifiable, Codable {
 
 enum UrbanColor: String, Codable {
     case warmBuilding, coolBuilding, tree, bench
-    case sidewalk, bikeLane, parking, road, trunk
+    case sidewalk, bikeLane, parking, road, trunk, window, trim
 }
 
 enum SceneCoordinateSystem: String, Codable {

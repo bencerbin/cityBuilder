@@ -102,7 +102,8 @@ struct StreetSceneBuilder {
         root.addChild(street)
     }
 
-    private func add(_ object: UrbanObject, to root: Entity) {
+    @discardableResult
+    func add(_ object: UrbanObject, to root: Entity) -> Entity {
         let entity = Entity()
         entity.name = "\(object.kind.rawValue)-\(object.id.uuidString)"
         entity.components.set(SceneObjectComponent(objectID: object.id))
@@ -115,6 +116,8 @@ struct StreetSceneBuilder {
         switch object.kind {
         case .building:
             addBox(name: "Building", size: object.size, position: .zero, color: object.color, to: entity)
+        case .warmMidRise:
+            addWarmMidRise(to: entity, size: object.size, color: object.color)
         case .tree:
             let trunk = ModelEntity(mesh: .generateCylinder(height: object.size.y, radius: object.size.x * 0.18), materials: [material(.trunk)])
             trunk.position.y = object.size.y / 2
@@ -126,12 +129,15 @@ struct StreetSceneBuilder {
         case .bench:
             addBox(name: "BenchSeat", size: [object.size.x, 0.16, object.size.z], position: [0, object.size.y * 0.7, 0], color: object.color, to: entity)
             addBox(name: "BenchBack", size: [object.size.x, object.size.y * 0.7, 0.12], position: [0, object.size.y * 1.1, -object.size.z * 0.35], color: object.color, to: entity)
+        case .sidewalk, .road:
+            addBox(name: object.kind.rawValue, size: object.size, position: .zero, color: object.color, to: entity)
         }
 
         addSelectionIndicator(for: object, to: entity)
 
         root.addChild(entity)
         registry.register(entity, for: object.id)
+        return entity
     }
 
     private func addPreviewObject(
@@ -144,6 +150,8 @@ struct StreetSceneBuilder {
         switch kind {
         case .building:
             addPreviewBox(size: size, color: color, opacity: opacity, to: parent)
+        case .warmMidRise:
+            addPreviewWarmMidRise(to: parent, size: size, color: color, opacity: opacity)
         case .tree:
             let trunk = ModelEntity(
                 mesh: .generateCylinder(height: size.y, radius: size.x * 0.18),
@@ -173,16 +181,111 @@ struct StreetSceneBuilder {
                 opacity: opacity,
                 to: parent
             )
+        case .sidewalk, .road:
+            addPreviewBox(size: size, color: color, opacity: opacity, to: parent)
         }
+    }
+
+    private func addWarmMidRise(
+        to parent: Entity,
+        size: SIMD3<Float>,
+        color: UrbanColor
+    ) {
+        let floorCount = max(3, min(8, Int(size.y / 2.4)))
+        let mainHeight = size.y * 0.82
+        let floorHeight = mainHeight / Float(floorCount)
+        let topHeight = size.y - mainHeight
+
+        addBox(
+            name: "WarmMidRiseMass",
+            size: [size.x, mainHeight, size.z],
+            position: [0, -size.y / 2 + mainHeight / 2, 0],
+            color: color,
+            to: parent
+        )
+
+        let columnCount = max(2, min(5, Int(size.x / 1.7)))
+        let windowWidth = min(size.x * 0.14, 0.95)
+        let windowHeight = min(floorHeight * 0.46, 0.9)
+        let columnSpacing = size.x / Float(columnCount + 1)
+        let frontZ = size.z / 2 + 0.045
+
+        for floor in 0..<floorCount {
+            let y = -size.y / 2 + floorHeight * (Float(floor) + 0.5)
+
+            for column in 0..<columnCount {
+                let x = -size.x / 2 + columnSpacing * Float(column + 1)
+
+                addBox(name: "WarmMidRiseWindowFront", size: [windowWidth, windowHeight, 0.08], position: [x, y, frontZ], color: .window, to: parent)
+                addBox(name: "WarmMidRiseWindowBack", size: [windowWidth, windowHeight, 0.08], position: [x, y, -frontZ], color: .window, to: parent)
+            }
+
+            if floor > 0 {
+                addBox(name: "WarmMidRiseFloorBand", size: [size.x * 1.02, 0.07, size.z * 1.02], position: [0, y - floorHeight / 2, 0], color: .trim, to: parent)
+            }
+        }
+
+        addBox(name: "WarmMidRiseTopSetback", size: [size.x * 0.82, topHeight * 0.82, size.z * 0.82], position: [0, size.y / 2 - topHeight * 0.55, 0], color: color, to: parent)
+        addBox(name: "WarmMidRiseRoofCap", size: [size.x * 0.9, 0.16, size.z * 0.9], position: [0, size.y / 2 - 0.08, 0], color: .trim, to: parent)
+
+        let doorwayHeight = floorHeight * 0.72
+        addBox(name: "WarmMidRiseEntry", size: [size.x * 0.18, doorwayHeight, 0.1], position: [0, -size.y / 2 + doorwayHeight / 2 + 0.04, frontZ + 0.04], color: .window, to: parent)
+        addBox(name: "WarmMidRiseCanopy", size: [size.x * 0.34, 0.16, 0.75], position: [0, -size.y / 2 + floorHeight * 0.9, frontZ + 0.35], color: .tree, to: parent)
+    }
+
+    private func addPreviewWarmMidRise(
+        to parent: Entity,
+        size: SIMD3<Float>,
+        color: UrbanColor,
+        opacity: Float
+    ) {
+        let floorCount = max(3, min(8, Int(size.y / 2.4)))
+        let mainHeight = size.y * 0.82
+        let floorHeight = mainHeight / Float(floorCount)
+        let topHeight = size.y - mainHeight
+
+        addPreviewBox(size: [size.x, mainHeight, size.z], position: [0, -size.y / 2 + mainHeight / 2, 0], color: color, opacity: opacity, to: parent)
+
+        let columnCount = max(2, min(5, Int(size.x / 1.7)))
+        let windowWidth = min(size.x * 0.14, 0.95)
+        let windowHeight = min(floorHeight * 0.46, 0.9)
+        let columnSpacing = size.x / Float(columnCount + 1)
+        let frontZ = size.z / 2 + 0.045
+
+        for floor in 0..<floorCount {
+            let y = -size.y / 2 + floorHeight * (Float(floor) + 0.5)
+
+            for column in 0..<columnCount {
+                let x = -size.x / 2 + columnSpacing * Float(column + 1)
+
+                addPreviewBox(size: [windowWidth, windowHeight, 0.08], position: [x, y, frontZ], color: .window, opacity: opacity, to: parent)
+                addPreviewBox(size: [windowWidth, windowHeight, 0.08], position: [x, y, -frontZ], color: .window, opacity: opacity, to: parent)
+            }
+
+            if floor > 0 {
+                addPreviewBox(size: [size.x * 1.02, 0.07, size.z * 1.02], position: [0, y - floorHeight / 2, 0], color: .trim, opacity: opacity, to: parent)
+            }
+        }
+
+        addPreviewBox(size: [size.x * 0.82, topHeight * 0.82, size.z * 0.82], position: [0, size.y / 2 - topHeight * 0.55, 0], color: color, opacity: opacity, to: parent)
+        addPreviewBox(size: [size.x * 0.9, 0.16, size.z * 0.9], position: [0, size.y / 2 - 0.08, 0], color: .trim, opacity: opacity, to: parent)
+
+        let doorwayHeight = floorHeight * 0.72
+        addPreviewBox(size: [size.x * 0.18, doorwayHeight, 0.1], position: [0, -size.y / 2 + doorwayHeight / 2 + 0.04, frontZ + 0.04], color: .window, opacity: opacity, to: parent)
+        addPreviewBox(size: [size.x * 0.34, 0.16, 0.75], position: [0, -size.y / 2 + floorHeight * 0.9, frontZ + 0.35], color: .tree, opacity: opacity, to: parent)
     }
 
     private func interactionShape(for object: UrbanObject) -> ShapeResource {
         switch object.kind {
         case .building:
             return .generateBox(size: object.size)
+        case .warmMidRise:
+            return .generateBox(size: object.size)
         case .tree:
             return .generateBox(size: [object.size.x * 2.2, object.size.y * 3.0, object.size.z * 2.2])
         case .bench:
+            return .generateBox(size: object.size)
+        case .sidewalk, .road:
             return .generateBox(size: object.size)
         }
     }
@@ -259,6 +362,8 @@ private extension UrbanColor {
         case .parking: return .init(red: 0.28, green: 0.30, blue: 0.33, alpha: 1)
         case .road: return .init(red: 0.12, green: 0.13, blue: 0.15, alpha: 1)
         case .trunk: return .init(red: 0.30, green: 0.16, blue: 0.08, alpha: 1)
+        case .window: return .init(red: 0.08, green: 0.14, blue: 0.18, alpha: 1)
+        case .trim: return .init(red: 0.78, green: 0.68, blue: 0.50, alpha: 1)
         }
     }
 }
