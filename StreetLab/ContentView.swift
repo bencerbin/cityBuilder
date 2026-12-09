@@ -32,6 +32,13 @@ struct ContentView: View {
                 Label("Open asset catalogue", systemImage: "square.grid.2x2")
             }
             .buttonStyle(.bordered)
+
+            Button {
+                openWindow(id: "StreetTools")
+            } label: {
+                Label("Open street tools", systemImage: "slider.horizontal.3")
+            }
+            .buttonStyle(.bordered)
         }
         .padding(32)
         .frame(width: 480)

@@ -3,7 +3,7 @@ import simd
 
 /// The canonical, renderer-independent description of the first StreetLab scene.
 /// All distances are metres and all angles are radians.
-struct UrbanScene: Codable {
+struct UrbanScene: Codable, Equatable {
     var street: StreetLayout
     var objects: [UrbanObject]
 
@@ -26,7 +26,7 @@ struct UrbanScene: Codable {
     )
 }
 
-struct StreetLayout: Codable {
+struct StreetLayout: Codable, Equatable {
     var length: Float
     var vehicleLaneWidth: Float
     var parkingWidth: Float
@@ -43,11 +43,11 @@ struct StreetLayout: Codable {
     }
 }
 
-enum UrbanObjectKind: String, Codable {
+enum UrbanObjectKind: String, Codable, Equatable {
     case building, warmMidRise, apartmentBlock, tree, bench, sidewalk, road
 }
 
-struct UrbanObject: Identifiable, Codable {
+struct UrbanObject: Identifiable, Codable, Equatable {
     let id: UUID
     var kind: UrbanObjectKind
     /// Optional catalogue identity for imported or future asset-backed objects.
@@ -78,7 +78,7 @@ struct UrbanObject: Identifiable, Codable {
     }
 }
 
-enum UrbanColor: String, Codable {
+enum UrbanColor: String, Codable, Equatable {
     case warmBuilding, coolBuilding, tree, bench
     case sidewalk, bikeLane, parking, road, trunk, window, trim
 }

@@ -31,6 +31,12 @@ struct StreetLabApp: App {
                 .environmentObject(placementStore)
         }
 
+        Window("Street Tools", id: "StreetTools") {
+            SpatialToolbarView(sceneStore: sceneStore)
+        }
+        .windowStyle(.plain)
+        .windowResizability(.contentSize)
+
         ImmersiveSpace(id: "StreetLabSpace") {
             StreetImmersiveView(
                 sceneStore: sceneStore,

@@ -4,6 +4,7 @@ import SwiftUI
 struct StreetImmersiveView: View {
     @ObservedObject var sceneStore: SceneStore
     @EnvironmentObject private var placementStore: PlacementStore
+    @Environment(\.openWindow) private var openWindow
     @StateObject private var runtime: SceneRuntime
     @State private var manipulationSession: ManipulationSession?
 
@@ -90,6 +91,10 @@ struct StreetImmersiveView: View {
                 for: objectID,
                 objectSize: objectID.flatMap { sceneStore.object(with: $0)?.size }
             )
+
+            if objectID != nil {
+                openWindow(id: "StreetTools")
+            }
         }
         .simultaneousGesture(
             DragGesture(minimumDistance: 0, coordinateSpace: .global)
@@ -154,6 +159,7 @@ struct StreetImmersiveView: View {
                                 initialSize: object.size,
                                 startPoint: currentPoint
                             )
+                            sceneStore.beginHistoryTransaction("Rotate object")
                             sceneStore.selectedObjectID = objectID
                             runtime.updateSelection(to: objectID)
                         }
@@ -172,7 +178,6 @@ struct StreetImmersiveView: View {
                         )
                         return
                     }
-
                     if manipulationSession == nil {
                         manipulationSession = ManipulationSession(
                             objectID: objectID,
@@ -182,6 +187,7 @@ struct StreetImmersiveView: View {
                             initialRotation: object.rotation,
                             initialSize: object.size
                         )
+                        sceneStore.beginHistoryTransaction("Move object")
                         manipulationSession?.lockedAxis = axisHandle?.axis
                         sceneStore.selectedObjectID = objectID
                         runtime.updateSelection(to: objectID)
@@ -212,6 +218,9 @@ struct StreetImmersiveView: View {
                         return
                     }
 
+                    if manipulationSession != nil {
+                        sceneStore.endHistoryTransaction()
+                    }
                     manipulationSession = nil
                     runtime.setActiveAxis(nil)
                 }
@@ -258,6 +267,18 @@ private final class SceneRuntime: ObservableObject {
     }
 
     func synchronize(with model: UrbanScene) {
+        let liveObjectIDs = Set(model.objects.map(\.id))
+
+        for objectID in Array(registry.entities.keys)
+        where !liveObjectIDs.contains(objectID) {
+            registry.entity(for: objectID)?.removeFromParent()
+            registry.remove(objectID: objectID)
+
+            if axisGizmoObjectID == objectID {
+                hideAxisGizmo()
+            }
+        }
+
         for object in model.objects {
             let entity: Entity
 

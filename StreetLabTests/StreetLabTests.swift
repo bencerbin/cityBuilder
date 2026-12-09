@@ -141,6 +141,82 @@ final class SceneStoreTests: XCTestCase {
 
         XCTAssertEqual(store.object(with: objectID)?.rotation ?? 0, .pi / 4, accuracy: 0.0001)
     }
+
+    func testUndoAndRedoRestoreObjectPosition() {
+        let store = SceneStore()
+        let object = store.proposedScene.objects[0]
+        let originalPosition = object.position
+        let editedPosition: SIMD3<Float> = [12, 3, 4]
+
+        store.moveObject(id: object.id, to: editedPosition)
+
+        XCTAssertTrue(store.canUndo)
+        XCTAssertFalse(store.canRedo)
+        XCTAssertTrue(store.undo())
+        XCTAssertEqual(store.object(with: object.id)?.position, originalPosition)
+        XCTAssertFalse(store.canUndo)
+        XCTAssertTrue(store.canRedo)
+        XCTAssertTrue(store.redo())
+        XCTAssertEqual(store.object(with: object.id)?.position, editedPosition)
+    }
+
+    func testNewEditClearsRedoHistory() {
+        let store = SceneStore()
+        let object = store.proposedScene.objects[0]
+
+        store.moveObject(id: object.id, to: [12, 3, 4])
+        XCTAssertTrue(store.undo())
+
+        store.rotateObject(id: object.id, to: .pi / 4)
+
+        XCTAssertFalse(store.canRedo)
+        XCTAssertTrue(store.canUndo)
+    }
+
+    func testContinuousTransactionCreatesOneUndoStep() {
+        let store = SceneStore()
+        let object = store.proposedScene.objects[0]
+        let originalPosition = object.position
+
+        store.beginHistoryTransaction("Move object")
+        store.moveObject(id: object.id, to: [8, 3, 4])
+        store.moveObject(id: object.id, to: [12, 3, 4])
+        store.endHistoryTransaction()
+
+        XCTAssertTrue(store.undo())
+        XCTAssertEqual(store.object(with: object.id)?.position, originalPosition)
+        XCTAssertFalse(store.canUndo)
+    }
+
+    func testSelectedObjectCanBeResolvedForEditingTools() {
+        let store = SceneStore()
+        let object = store.proposedScene.objects[0]
+
+        store.selectedObjectID = object.id
+
+        XCTAssertEqual(store.object(with: store.selectedObjectID ?? UUID())?.id, object.id)
+        XCTAssertEqual(store.object(with: store.selectedObjectID ?? UUID())?.kind, object.kind)
+    }
+
+    func testDeletingObjectRemovesItFromProposedSceneAndSelection() {
+        let store = SceneStore()
+        let object = store.proposedScene.objects[0]
+        store.selectedObjectID = object.id
+
+        XCTAssertTrue(store.deleteObject(id: object.id))
+        XCTAssertNil(store.object(with: object.id))
+        XCTAssertNil(store.selectedObjectID)
+        XCTAssertEqual(store.originalScene.objects.count, UrbanScene.demo.objects.count)
+        XCTAssertNotNil(store.originalScene.objects.first { $0.id == object.id })
+    }
+
+    func testDeletingUnknownObjectDoesNothing() {
+        let store = SceneStore()
+        let originalScene = store.proposedScene
+
+        XCTAssertFalse(store.deleteObject(id: UUID()))
+        XCTAssertEqual(store.proposedScene.objects.count, originalScene.objects.count)
+    }
 }
 
 final class AssetCatalogTests: XCTestCase {
