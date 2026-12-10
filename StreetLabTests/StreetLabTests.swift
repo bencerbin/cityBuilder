@@ -31,6 +31,57 @@ final class StreetLayoutTests: XCTestCase {
     }
 }
 
+final class SiteSceneCompatibilityTests: XCTestCase {
+    func testEmbeddingAndExtractingPreservesUrbanScene() {
+        let original = UrbanScene.demo
+        let siteID = UUID()
+
+        let site = original.embeddedAsSiteScene(
+            id: siteID,
+            name: "Demo Site"
+        )
+
+        XCTAssertEqual(site.id, siteID)
+        XCTAssertEqual(site.name, "Demo Site")
+        XCTAssertEqual(site.extractingUrbanScene(), original)
+    }
+
+    func testCompatibilityPreservesStableObjectIDsAndTransforms() {
+        let original = UrbanScene.demo
+        let site = original.embeddedAsSiteScene()
+        let extracted = site.extractingUrbanScene()
+
+        XCTAssertEqual(
+            extracted.objects.map(\.id),
+            original.objects.map(\.id)
+        )
+        XCTAssertEqual(
+            extracted.objects.map(\.position),
+            original.objects.map(\.position)
+        )
+        XCTAssertEqual(
+            extracted.objects.map(\.size),
+            original.objects.map(\.size)
+        )
+        XCTAssertEqual(
+            extracted.objects.map(\.rotation),
+            original.objects.map(\.rotation)
+        )
+    }
+
+    func testSiteSceneCodableRoundTripPreservesCompatibilityPayload() throws {
+        let site = UrbanScene.demo.embeddedAsSiteScene(
+            id: UUID(),
+            name: "Encodable Site"
+        )
+        let data = try JSONEncoder().encode(site)
+        let decoded = try JSONDecoder().decode(SiteScene.self, from: data)
+
+        XCTAssertEqual(decoded, site)
+        XCTAssertEqual(decoded.extractingUrbanScene(), UrbanScene.demo)
+    }
+}
+
 final class PlacementSolverTests: XCTestCase {
     func testResolvePreservesHeightAndMarksInteriorPointValid() {
         let layout = UrbanScene.demo.street
