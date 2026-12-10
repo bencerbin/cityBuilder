@@ -79,6 +79,35 @@ final class SceneStore: ObservableObject {
     }
 
     @discardableResult
+    func resizeObject(
+        id: UUID,
+        to size: SIMD3<Float>,
+        position: SIMD3<Float>? = nil
+    ) -> Bool {
+        guard
+            let index = proposedScene.objects.firstIndex(where: { $0.id == id }),
+            size.x.isFinite,
+            size.y.isFinite,
+            size.z.isFinite,
+            size.x > 0,
+            size.y > 0,
+            size.z > 0
+        else { return false }
+
+        let before = proposedScene
+        var scene = proposedScene
+        scene.objects[index].size = size
+
+        if let position {
+            scene.objects[index].position = position
+        }
+
+        proposedScene = scene
+        recordHistoryIfNeeded(label: "Resize object", before: before)
+        return true
+    }
+
+    @discardableResult
     func deleteObject(id: UUID) -> Bool {
         guard proposedScene.objects.contains(where: { $0.id == id }) else {
             return false

@@ -10,6 +10,7 @@ enum ManipulationMode: Equatable {
 enum ManipulationHandle: Equatable {
     case axis(DragAxis)
     case rotationY
+    case scale(ScaleHandle)
 }
 
 /// Temporary state for one continuous spatial manipulation.
@@ -88,5 +89,34 @@ struct ManipulationSession {
 
         currentRotation = initialRotation + delta
         return currentRotation
+    }
+
+    mutating func updateScale(
+        worldDragDelta: SIMD3<Float>,
+        anchor: ScaleAnchor = .opposite,
+        constraints: ScaleConstraints = ScaleConstraints()
+    ) -> ScaleResolution? {
+        guard mode == .resize, let scaleHandle = handle?.scaleHandle else {
+            return nil
+        }
+
+        let resolution = ScaleSolver.resolve(
+            initialSize: initialSize,
+            worldDragDelta: worldDragDelta,
+            objectRotation: initialRotation,
+            handle: scaleHandle,
+            anchor: anchor,
+            constraints: constraints
+        )
+        currentSize = resolution.size
+        currentPosition = initialPosition + resolution.worldCenterOffset(for: initialRotation)
+        return resolution
+    }
+}
+
+private extension ManipulationHandle {
+    var scaleHandle: ScaleHandle? {
+        guard case let .scale(handle) = self else { return nil }
+        return handle
     }
 }

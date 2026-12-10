@@ -37,19 +37,23 @@ struct StreetSceneBuilder {
         preview.name = "PlacementPreview-\(session.id.uuidString)"
         preview.position = session.position
         preview.orientation = simd_quatf(angle: session.rotation, axis: [0, 1, 0])
+        preview.scale = VisualSizingPolicy.scale(
+            for: session.size,
+            relativeTo: definition.defaultSize
+        )
 
         switch definition.source {
         case .procedural(let kind):
             addPreviewObject(
                 kind: kind,
-                size: session.size,
+                size: definition.defaultSize,
                 color: definition.defaultColor,
                 opacity: opacity,
                 to: preview
             )
         case .proceduralStreet:
             addPreviewBox(
-                size: session.size,
+                size: definition.defaultSize,
                 color: definition.defaultColor,
                 opacity: opacity,
                 to: preview

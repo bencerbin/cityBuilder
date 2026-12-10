@@ -22,6 +22,15 @@ struct StreetImmersiveView: View {
                 definition: placementStore.activeDefinition,
                 session: placementStore.session
             )
+            runtime.updateScaleHandles(
+                for: sceneStore.selectedObjectID,
+                objectSize: sceneStore.selectedObjectID.flatMap {
+                    sceneStore.object(with: $0)?.size
+                },
+                objectRotation: sceneStore.selectedObjectID.flatMap {
+                    sceneStore.object(with: $0)?.rotation
+                }
+            )
         }
         .gesture(
             SpatialTapGesture(coordinateSpace: .global)
@@ -74,6 +83,11 @@ struct StreetImmersiveView: View {
                         return
                     }
 
+                    if let scaleHandle = runtime.scaleHandle(for: value.entity) {
+                        sceneStore.selectedObjectID = scaleHandle.objectID
+                        return
+                    }
+
                     if let rotationHandle = runtime.rotationHandle(for: value.entity) {
                         sceneStore.selectedObjectID = rotationHandle.objectID
                         return
@@ -89,7 +103,8 @@ struct StreetImmersiveView: View {
             runtime.updateSelection(to: objectID)
             runtime.updateAxisGizmo(
                 for: objectID,
-                objectSize: objectID.flatMap { sceneStore.object(with: $0)?.size }
+                objectSize: objectID.flatMap { sceneStore.object(with: $0)?.size },
+                objectRotation: objectID.flatMap { sceneStore.object(with: $0)?.rotation }
             )
 
             if objectID != nil {
@@ -125,8 +140,10 @@ struct StreetImmersiveView: View {
                     }
 
                     let axisHandle = runtime.axisHandle(for: value.entity)
+                    let scaleHandle = runtime.scaleHandle(for: value.entity)
                     let rotationHandle = runtime.rotationHandle(for: value.entity)
-                    let objectID = rotationHandle?.objectID
+                    let objectID = scaleHandle?.objectID
+                        ?? rotationHandle?.objectID
                         ?? axisHandle?.objectID
                         ?? runtime.objectID(for: value.entity)
 
@@ -136,6 +153,49 @@ struct StreetImmersiveView: View {
                         let objectEntity = runtime.entity(for: objectID),
                         let parent = objectEntity.parent
                     else { return }
+
+                    if let scaleHandle {
+                        if manipulationSession == nil {
+                            manipulationSession = ManipulationSession(
+                                objectID: objectID,
+                                mode: .resize,
+                                handle: .scale(scaleHandle.handle),
+                                initialPosition: object.position,
+                                initialRotation: object.rotation,
+                                initialSize: object.size
+                            )
+                            sceneStore.beginHistoryTransaction("Resize object")
+                            sceneStore.selectedObjectID = objectID
+                            runtime.updateSelection(to: objectID)
+                        }
+
+                        guard var session = manipulationSession,
+                              session.objectID == objectID
+                        else { return }
+
+                        let dragDelta = value.convert(
+                            value.translation3D,
+                            from: .global,
+                            to: parent
+                        )
+                        let resolution = session.updateScale(
+                            worldDragDelta: SIMD3<Float>(
+                                Float(dragDelta.x),
+                                Float(dragDelta.y),
+                                Float(dragDelta.z)
+                            )
+                        )
+                        manipulationSession = session
+
+                        if let resolution {
+                            sceneStore.resizeObject(
+                                id: objectID,
+                                to: resolution.size,
+                                position: session.currentPosition
+                            )
+                        }
+                        return
+                    }
 
                     if rotationHandle != nil {
                         let convertedPoint = value.convert(
@@ -241,6 +301,7 @@ private final class SceneRuntime: ObservableObject {
     private var placementPreviewDefinitionID: String?
     private var placementPreviewSize: SIMD3<Float>?
     private var loadingImportedModelKeys = Set<String>()
+    private var baseSizes: [UUID: SIMD3<Float>] = [:]
 
     init(assetStore: ImportedAssetStore) {
         self.assetStore = assetStore
@@ -256,6 +317,10 @@ private final class SceneRuntime: ObservableObject {
         }
 
         let root = StreetSceneBuilder(registry: registry).makeScene(from: model)
+
+        for object in model.objects {
+            baseSizes[object.id] = VisualSizingPolicy.baseSize(for: object)
+        }
 
         // The model remains in real-world metres. This transform is only for the
         // initial simulator presentation so the whole neighbourhood fits in view.
@@ -273,6 +338,7 @@ private final class SceneRuntime: ObservableObject {
         where !liveObjectIDs.contains(objectID) {
             registry.entity(for: objectID)?.removeFromParent()
             registry.remove(objectID: objectID)
+            baseSizes.removeValue(forKey: objectID)
 
             if axisGizmoObjectID == objectID {
                 hideAxisGizmo()
@@ -287,10 +353,15 @@ private final class SceneRuntime: ObservableObject {
             } else {
                 guard let root else { continue }
                 entity = StreetSceneBuilder(registry: registry).add(object, to: root)
+                baseSizes[object.id] = VisualSizingPolicy.baseSize(for: object)
             }
 
             entity.position = object.position
             entity.orientation = simd_quatf(angle: object.rotation, axis: [0, 1, 0])
+            entity.scale = VisualSizingPolicy.scale(
+                for: object.size,
+                relativeTo: baseSizes[object.id] ?? object.size
+            )
             loadImportedModelIfNeeded(for: object, into: entity)
         }
 
@@ -334,7 +405,7 @@ private final class SceneRuntime: ObservableObject {
                 loadImportedModel(
                     resourceName: resourceName,
                     into: preview,
-                    scale: scale(for: session.size, relativeTo: definition.defaultSize),
+                    scale: .one,
                     key: "preview-\(session.id.uuidString)",
                     opacity: 0.42
                 )
@@ -367,7 +438,7 @@ private final class SceneRuntime: ObservableObject {
         loadImportedModel(
             resourceName: resourceName,
             into: entity,
-            scale: scale(for: object.size, relativeTo: definition.defaultSize),
+            scale: .one,
             key: "object-\(object.id.uuidString)"
         )
     }
@@ -428,17 +499,6 @@ private final class SceneRuntime: ObservableObject {
         }
     }
 
-    private func scale(
-        for size: SIMD3<Float>,
-        relativeTo baseSize: SIMD3<Float>
-    ) -> SIMD3<Float> {
-        SIMD3(
-            size.x / max(baseSize.x, 0.001),
-            size.y / max(baseSize.y, 0.001),
-            size.z / max(baseSize.z, 0.001)
-        )
-    }
-
     func objectID(for entity: Entity) -> UUID? {
         registry.objectID(for: entity)
     }
@@ -469,6 +529,19 @@ private final class SceneRuntime: ObservableObject {
         return nil
     }
 
+    func scaleHandle(for entity: Entity) -> ScaleHandleComponent? {
+        var current: Entity? = entity
+
+        while let candidate = current {
+            if let component = candidate.components[ScaleHandleComponent.self] {
+                return component
+            }
+            current = candidate.parent
+        }
+
+        return nil
+    }
+
     func isBackgroundSurface(_ entity: Entity) -> Bool {
         var current: Entity? = entity
 
@@ -486,7 +559,11 @@ private final class SceneRuntime: ObservableObject {
         registry.entity(for: objectID)
     }
 
-    func updateAxisGizmo(for objectID: UUID?, objectSize: SIMD3<Float>?) {
+    func updateAxisGizmo(
+        for objectID: UUID?,
+        objectSize: SIMD3<Float>?,
+        objectRotation: Float?
+    ) {
         guard let objectID, let objectSize else {
             hideAxisGizmo()
             return
@@ -498,13 +575,34 @@ private final class SceneRuntime: ObservableObject {
 
         let largestDimension = max(objectSize.x, max(objectSize.y, objectSize.z))
         let length = max(1.5, largestDimension * 0.75)
-        let gizmo = AxisGizmoBuilder.make(length: length, objectID: objectID)
+        let gizmo = AxisGizmoBuilder.make(
+            length: length,
+            objectID: objectID,
+            objectSize: objectSize,
+            objectRotation: objectRotation ?? 0
+        )
         gizmo.position = objectEntity.position
         root.addChild(gizmo)
 
         axisGizmo = gizmo
         axisGizmoObjectID = objectID
         setActiveAxis(nil)
+    }
+
+    func updateScaleHandles(
+        for objectID: UUID?,
+        objectSize: SIMD3<Float>?,
+        objectRotation: Float?
+    ) {
+        guard let objectID, let objectSize, let gizmo = axisGizmo,
+              axisGizmoObjectID == objectID
+        else { return }
+
+        AxisGizmoBuilder.updateScaleHandles(
+            in: gizmo,
+            objectSize: objectSize,
+            objectRotation: objectRotation ?? 0
+        )
     }
 
     func hideAxisGizmo() {

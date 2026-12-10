@@ -25,11 +25,21 @@ struct RotationHandleComponent: Component {
     let axis: RotationAxis
 }
 
+struct ScaleHandleComponent: Component {
+    let objectID: UUID
+    let handle: ScaleHandle
+}
+
 /// Builds the temporary X/Y/Z visual guide shown while an object is being dragged.
 /// This is a runtime interaction affordance, not part of the canonical urban scene.
 @MainActor
 enum AxisGizmoBuilder {
-    static func make(length: Float, objectID: UUID) -> Entity {
+    static func make(
+        length: Float,
+        objectID: UUID,
+        objectSize: SIMD3<Float> = [1, 1, 1],
+        objectRotation: Float = 0
+    ) -> Entity {
         let root = Entity()
         root.name = "AxisGizmo"
 
@@ -79,7 +89,127 @@ enum AxisGizmoBuilder {
             to: root
         )
 
+        addScaleHandles(
+            objectSize: objectSize,
+            objectRotation: objectRotation,
+            objectID: objectID,
+            to: root
+        )
+
         return root
+    }
+
+    static func updateScaleHandles(
+        in gizmo: Entity,
+        objectSize: SIMD3<Float>,
+        objectRotation: Float
+    ) {
+        guard let scaleRoot = gizmo.findEntity(named: "ScaleHandles") else { return }
+
+        scaleRoot.orientation = simd_quatf(angle: objectRotation, axis: [0, 1, 0])
+        updateScaleHandlePositions(in: scaleRoot, objectSize: objectSize)
+    }
+
+    private static func addScaleHandles(
+        objectSize: SIMD3<Float>,
+        objectRotation: Float,
+        objectID: UUID,
+        to parent: Entity
+    ) {
+        let scaleRoot = Entity()
+        scaleRoot.name = "ScaleHandles"
+        scaleRoot.orientation = simd_quatf(angle: objectRotation, axis: [0, 1, 0])
+
+        let handleSize = max(min(objectSize.x, min(objectSize.y, objectSize.z)) * 0.12, 0.12)
+        let collisionSize = SIMD3(repeating: handleSize * 1.8)
+        let material = material(color: .white, opacity: 0.8)
+
+        for (axis, side) in [
+            (ScaleAxis.x, ScaleSide.negative),
+            (ScaleAxis.x, ScaleSide.positive),
+            (ScaleAxis.y, ScaleSide.negative),
+            (ScaleAxis.y, ScaleSide.positive),
+            (ScaleAxis.z, ScaleSide.negative),
+            (ScaleAxis.z, ScaleSide.positive)
+        ] {
+            let handle = ScaleHandle.axis(axis: axis, side: side)
+            addScaleHandle(
+                handle,
+                objectID: objectID,
+                size: handleSize,
+                collisionSize: collisionSize,
+                material: material,
+                to: scaleRoot
+            )
+        }
+
+        let sides: [ScaleSide] = [.negative, .positive]
+        for x in sides {
+            for y in sides {
+                for z in sides {
+                    addScaleHandle(
+                        .uniform(corner: ScaleCorner(x: x, y: y, z: z)),
+                        objectID: objectID,
+                        size: handleSize,
+                        collisionSize: collisionSize,
+                        material: material,
+                        to: scaleRoot
+                    )
+                }
+            }
+        }
+
+        updateScaleHandlePositions(in: scaleRoot, objectSize: objectSize)
+        parent.addChild(scaleRoot)
+    }
+
+    private static func addScaleHandle(
+        _ scaleHandle: ScaleHandle,
+        objectID: UUID,
+        size: Float,
+        collisionSize: SIMD3<Float>,
+        material: UnlitMaterial,
+        to parent: Entity
+    ) {
+        let handle = Entity()
+        handle.name = "ScaleHandle"
+        handle.components.set(
+            ScaleHandleComponent(objectID: objectID, handle: scaleHandle)
+        )
+        handle.components.set(InputTargetComponent())
+        handle.components.set(
+            CollisionComponent(shapes: [.generateBox(size: collisionSize)])
+        )
+        handle.components.set(HoverEffectComponent())
+
+        let visual = ModelEntity(
+            mesh: .generateBox(size: SIMD3(repeating: size)),
+            materials: [material]
+        )
+        visual.name = "ScaleHandleVisual"
+        handle.addChild(visual)
+        parent.addChild(handle)
+    }
+
+    private static func updateScaleHandlePositions(
+        in scaleRoot: Entity,
+        objectSize: SIMD3<Float>
+    ) {
+        let halfSize = objectSize / 2
+        let gap = max(min(objectSize.x, min(objectSize.y, objectSize.z)) * 0.08, 0.08)
+
+        for child in scaleRoot.children {
+            guard let component = child.components[ScaleHandleComponent.self] else { continue }
+
+            switch component.handle {
+            case let .axis(axis, side):
+                var position = SIMD3<Float>.zero
+                position[axis.index] = side.sign * (halfSize[axis.index] + gap)
+                child.position = position
+            case let .uniform(corner):
+                child.position = corner.direction * (halfSize + SIMD3(repeating: gap))
+            }
+        }
     }
 
     private static func addRotationRing(

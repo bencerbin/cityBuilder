@@ -79,6 +79,243 @@ final class RotationSolverTests: XCTestCase {
     }
 }
 
+final class ScaleSolverTests: XCTestCase {
+    func testXAxisResizeChangesOnlyWidth() {
+        let result = ScaleSolver.resolve(
+            initialSize: [4, 6, 8],
+            worldDragDelta: [1, 0, 0],
+            objectRotation: 0,
+            handle: .axis(axis: .x, side: .positive),
+            anchor: .center
+        )
+
+        XCTAssertEqual(result.size, [6, 6, 8])
+        XCTAssertEqual(result.localCenterOffset, .zero)
+    }
+
+    func testYAxisResizeChangesOnlyHeight() {
+        let result = ScaleSolver.resolve(
+            initialSize: [4, 6, 8],
+            worldDragDelta: [0, 1, 0],
+            objectRotation: 0,
+            handle: .axis(axis: .y, side: .positive),
+            anchor: .center
+        )
+
+        XCTAssertEqual(result.size, [4, 8, 8])
+    }
+
+    func testUniformResizePreservesProportions() {
+        let result = ScaleSolver.resolve(
+            initialSize: [2, 4, 6],
+            worldDragDelta: [0.5, 0, 0],
+            objectRotation: 0,
+            handle: .uniform(
+                corner: ScaleCorner(x: .positive, y: .positive, z: .positive)
+            ),
+            anchor: .center
+        )
+
+        XCTAssertEqual(result.size.x, 3, accuracy: 0.0001)
+        XCTAssertEqual(result.size.y, 6, accuracy: 0.0001)
+        XCTAssertEqual(result.size.z, 9, accuracy: 0.0001)
+        XCTAssertEqual(result.size.y / result.size.x, 2, accuracy: 0.0001)
+        XCTAssertEqual(result.size.z / result.size.x, 3, accuracy: 0.0001)
+    }
+
+    func testMinimumSizeIsEnforced() {
+        let result = ScaleSolver.resolve(
+            initialSize: [2, 3, 4],
+            worldDragDelta: [-10, 0, 0],
+            objectRotation: 0,
+            handle: .axis(axis: .x, side: .positive),
+            anchor: .center,
+            constraints: ScaleConstraints(minimumSize: [1, 2, 3])
+        )
+
+        XCTAssertEqual(result.size, [1, 3, 4])
+    }
+
+    func testMaximumSizeIsEnforced() {
+        let result = ScaleSolver.resolve(
+            initialSize: [2, 3, 4],
+            worldDragDelta: [10, 0, 0],
+            objectRotation: 0,
+            handle: .axis(axis: .x, side: .positive),
+            anchor: .center,
+            constraints: ScaleConstraints(maximumSize: [5, 6, 7])
+        )
+
+        XCTAssertEqual(result.size, [5, 3, 4])
+    }
+
+    func testRotatedObjectCalculatesDragInLocalCoordinates() {
+        let result = ScaleSolver.resolve(
+            initialSize: [4, 6, 8],
+            worldDragDelta: [0, 0, -1],
+            objectRotation: .pi / 2,
+            handle: .axis(axis: .x, side: .positive),
+            anchor: .center
+        )
+
+        XCTAssertEqual(result.size, [6, 6, 8])
+    }
+
+    func testOppositeFaceRemainsFixedWhenAxisHandleMoves() {
+        let result = ScaleSolver.resolve(
+            initialSize: [4, 4, 4],
+            worldDragDelta: [1, 0, 0],
+            objectRotation: 0,
+            handle: .axis(axis: .x, side: .positive),
+            anchor: .opposite
+        )
+
+        XCTAssertEqual(result.size, [6, 4, 4])
+        XCTAssertEqual(result.localCenterOffset, [1, 0, 0])
+
+        let originalNegativeFace: Float = -4 / 2
+        let resizedNegativeFace = result.localCenterOffset.x - result.size.x / 2
+        XCTAssertEqual(resizedNegativeFace, originalNegativeFace, accuracy: 0.0001)
+    }
+}
+
+final class VisualSizingPolicyTests: XCTestCase {
+    func testCurrentPolicyUsesParentScaling() {
+        for definition in AssetCatalog.all {
+            let object = UrbanObject(
+                kind: .building,
+                position: .zero,
+                size: definition.defaultSize,
+                color: definition.defaultColor
+            )
+
+            XCTAssertEqual(
+                VisualSizingPolicy.strategy(for: object),
+                .parentEntityScale
+            )
+        }
+    }
+
+    func testImportedAssetUsesCatalogDefaultAsBaseSize() {
+        let definition = AssetCatalog.definition(withID: "building.apartment.block")!
+        let object = UrbanObject(
+            kind: .apartmentBlock,
+            assetID: definition.id,
+            position: .zero,
+            size: definition.defaultSize * 2,
+            color: definition.defaultColor
+        )
+
+        XCTAssertEqual(VisualSizingPolicy.baseSize(for: object), definition.defaultSize)
+        XCTAssertEqual(VisualSizingPolicy.scale(for: object), [2, 2, 2])
+    }
+
+    func testProceduralObjectUsesItsAuthoredSizeAsBaseline() {
+        let object = UrbanObject(
+            kind: .building,
+            position: .zero,
+            size: [8, 6, 8],
+            color: .warmBuilding
+        )
+
+        XCTAssertEqual(VisualSizingPolicy.baseSize(for: object), object.size)
+        XCTAssertEqual(VisualSizingPolicy.scale(for: object), [1, 1, 1])
+    }
+}
+
+@MainActor
+final class ScaleGizmoIntegrationTests: XCTestCase {
+    func testGizmoCreatesAxisAndUniformScaleHandlesWithStableIdentity() {
+        let objectID = UUID()
+        let gizmo = AxisGizmoBuilder.make(
+            length: 2,
+            objectID: objectID,
+            objectSize: [4, 6, 8]
+        )
+
+        let scaleRoot = gizmo.children.first { $0.name == "ScaleHandles" }
+        let handles = scaleRoot?.children.compactMap {
+            $0.components[ScaleHandleComponent.self]
+        } ?? []
+
+        XCTAssertEqual(handles.count, 14)
+        XCTAssertTrue(handles.allSatisfy { $0.objectID == objectID })
+        XCTAssertEqual(
+            handles.filter {
+                if case .axis = $0.handle { return true }
+                return false
+            }.count,
+            6
+        )
+        XCTAssertEqual(
+            handles.filter {
+                if case .uniform = $0.handle { return true }
+                return false
+            }.count,
+            8
+        )
+    }
+
+    func testScaleHandlePositionsUpdateWhenObjectSizeChanges() {
+        let gizmo = AxisGizmoBuilder.make(
+            length: 2,
+            objectID: UUID(),
+            objectSize: [4, 4, 4]
+        )
+        let scaleRoot = gizmo.children.first { $0.name == "ScaleHandles" }!
+        let xPositive = scaleRoot.children.first {
+            guard let component = $0.components[ScaleHandleComponent.self] else { return false }
+            guard case let .axis(axis, side) = component.handle else { return false }
+            return axis == .x && side == .positive
+        }!
+
+        XCTAssertEqual(xPositive.position.x, 2.32, accuracy: 0.0001)
+
+        AxisGizmoBuilder.updateScaleHandles(
+            in: gizmo,
+            objectSize: [8, 4, 4],
+            objectRotation: 0
+        )
+
+        XCTAssertEqual(xPositive.position.x, 4.64, accuracy: 0.0001)
+    }
+
+    func testScaleGestureUpdatesSceneButCreatesOneUndoStep() {
+        let store = SceneStore()
+        let object = store.proposedScene.objects[0]
+        let originalSize = object.size
+        var session = ManipulationSession(
+            objectID: object.id,
+            mode: .resize,
+            handle: .scale(.axis(axis: .x, side: .positive)),
+            initialPosition: object.position,
+            initialRotation: object.rotation,
+            initialSize: object.size
+        )
+
+        store.beginHistoryTransaction("Resize object")
+        for delta in [SIMD3<Float>(0.25, 0, 0), [0.5, 0, 0], [1, 0, 0]] {
+            guard let resolution = session.updateScale(worldDragDelta: delta) else {
+                XCTFail("Expected scale resolution")
+                return
+            }
+            XCTAssertTrue(
+                store.resizeObject(
+                    id: object.id,
+                    to: resolution.size,
+                    position: session.currentPosition
+                )
+            )
+        }
+        store.endHistoryTransaction()
+
+        XCTAssertNotEqual(store.object(with: object.id)?.size, originalSize)
+        XCTAssertTrue(store.undo())
+        XCTAssertEqual(store.object(with: object.id)?.size, originalSize)
+        XCTAssertFalse(store.canUndo)
+    }
+}
+
 final class ManipulationSessionTests: XCTestCase {
     func testXAxisLockPreservesZAndHeight() {
         var session = ManipulationSession(
@@ -140,6 +377,55 @@ final class SceneStoreTests: XCTestCase {
         store.rotateObject(id: objectID, to: .pi / 4)
 
         XCTAssertEqual(store.object(with: objectID)?.rotation ?? 0, .pi / 4, accuracy: 0.0001)
+    }
+
+    func testResizingObjectUpdatesSizeAndPosition() {
+        let store = SceneStore()
+        let object = store.proposedScene.objects[0]
+
+        XCTAssertTrue(
+            store.resizeObject(
+                id: object.id,
+                to: [10, 8, 6],
+                position: [2, 4, 5]
+            )
+        )
+
+        XCTAssertEqual(store.object(with: object.id)?.size, [10, 8, 6])
+        XCTAssertEqual(store.object(with: object.id)?.position, [2, 4, 5])
+    }
+
+    func testContinuousResizeTransactionCreatesOneUndoStep() {
+        let store = SceneStore()
+        let object = store.proposedScene.objects[0]
+        let originalSize = object.size
+        let originalPosition = object.position
+
+        store.beginHistoryTransaction("Resize object")
+        XCTAssertTrue(store.resizeObject(id: object.id, to: [9, 7, 8]))
+        XCTAssertTrue(
+            store.resizeObject(
+                id: object.id,
+                to: [10, 8, 9],
+                position: [object.position.x + 0.5, object.position.y, object.position.z]
+            )
+        )
+        store.endHistoryTransaction()
+
+        XCTAssertTrue(store.undo())
+        XCTAssertEqual(store.object(with: object.id)?.size, originalSize)
+        XCTAssertEqual(store.object(with: object.id)?.position, originalPosition)
+        XCTAssertFalse(store.canUndo)
+    }
+
+    func testResizeRejectsNonPositiveDimensions() {
+        let store = SceneStore()
+        let object = store.proposedScene.objects[0]
+        let original = store.proposedScene
+
+        XCTAssertFalse(store.resizeObject(id: object.id, to: [0, 4, 4]))
+        XCTAssertEqual(store.proposedScene, original)
+        XCTAssertFalse(store.canUndo)
     }
 
     func testUndoAndRedoRestoreObjectPosition() {
