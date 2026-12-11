@@ -15,9 +15,13 @@ struct StreetImmersiveView: View {
 
     var body: some View {
         RealityView { content in
-            content.add(runtime.buildScene(from: sceneStore.proposedScene))
+            content.add(
+                runtime.buildScene(
+                    from: sceneStore.proposedScene.urbanSceneProjection
+                )
+            )
         } update: { _ in
-            runtime.synchronize(with: sceneStore.proposedScene)
+            runtime.synchronize(with: sceneStore.proposedScene.urbanSceneProjection)
             runtime.synchronizePlacementPreview(
                 definition: placementStore.activeDefinition,
                 session: placementStore.session

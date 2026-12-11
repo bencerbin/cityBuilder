@@ -4,8 +4,8 @@ import Foundation
 /// RealityKit entities and SwiftUI views are intentionally not part of history.
 struct SceneHistoryEntry: Equatable {
     let label: String
-    let before: UrbanScene
-    let after: UrbanScene
+    let before: SiteScene
+    let after: SiteScene
 }
 
 /// Snapshot-based history for the current MVP.
@@ -24,7 +24,7 @@ final class SceneHistory {
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
 
-    func record(label: String, before: UrbanScene, after: UrbanScene) {
+    func record(label: String, before: SiteScene, after: SiteScene) {
         guard before != after else { return }
 
         undoStack.append(
@@ -41,13 +41,13 @@ final class SceneHistory {
         }
     }
 
-    func undo() -> UrbanScene? {
+    func undo() -> SiteScene? {
         guard let entry = undoStack.popLast() else { return nil }
         redoStack.append(entry)
         return entry.before
     }
 
-    func redo() -> UrbanScene? {
+    func redo() -> SiteScene? {
         guard let entry = redoStack.popLast() else { return nil }
         undoStack.append(entry)
         return entry.after

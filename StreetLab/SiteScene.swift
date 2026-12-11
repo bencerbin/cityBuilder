@@ -1,22 +1,76 @@
 import Foundation
+import simd
 
-/// Phase 0 site-scene envelope.
+struct PlanPolygon: Codable, Equatable {
+    var points: [SIMD2<Float>]
+}
+
+struct ElevationPoint: Codable, Equatable {
+    var position: SIMD2<Float>
+    var height: Float
+}
+
+struct TerrainModel: Codable, Equatable {
+    var elevationPoints: [ElevationPoint]
+
+    init(elevationPoints: [ElevationPoint] = []) {
+        self.elevationPoints = elevationPoints
+    }
+}
+
+/// A positioned road uses StreetLayout for its editable cross-section.
+/// The 3D road mesh remains a derived RealityKit representation.
+struct RoadSegment: Identifiable, Codable, Equatable {
+    let id: UUID
+    var position: SIMD2<Float>
+    var rotation: Float
+    var length: Float
+    var elevation: Float
+    var crossSection: StreetLayout
+
+    init(
+        id: UUID = UUID(),
+        position: SIMD2<Float> = .zero,
+        rotation: Float = 0,
+        length: Float = 28,
+        elevation: Float = 0,
+        crossSection: StreetLayout = UrbanScene.demo.street
+    ) {
+        self.id = id
+        self.position = position
+        self.rotation = rotation
+        self.length = length
+        self.elevation = elevation
+        self.crossSection = crossSection
+    }
+}
+
+/// Canonical document for one bounded urban site.
 ///
-/// The existing UrbanScene remains the canonical editable payload for now.
-/// Future phases can add roads, terrain, and plan geometry beside it without
-/// making RealityKit or SwiftUI part of the document model.
+/// The embedded UrbanScene is a compatibility payload during this migration.
+/// SiteScene is now the canonical document root; the embedded payload preserves
+/// the existing object editing pipeline while new site-level layers are added.
 struct SiteScene: Codable, Equatable, Identifiable {
     let id: UUID
     var name: String
+    var boundary: PlanPolygon
+    var roads: [RoadSegment]
+    var terrain: TerrainModel
     var urbanScene: UrbanScene
 
     init(
         id: UUID = UUID(),
         name: String = "Untitled Site",
+        boundary: PlanPolygon = PlanPolygon(points: []),
+        roads: [RoadSegment] = [],
+        terrain: TerrainModel = TerrainModel(),
         urbanScene: UrbanScene = .demo
     ) {
         self.id = id
         self.name = name
+        self.boundary = boundary
+        self.roads = roads
+        self.terrain = terrain
         self.urbanScene = urbanScene
     }
 
@@ -24,15 +78,45 @@ struct SiteScene: Codable, Equatable, Identifiable {
     var urbanSceneProjection: UrbanScene {
         urbanScene
     }
+
+    // Transitional forwarding properties keep current callers source-
+    // compatible while SceneStore migrates to SiteScene.
+    var street: StreetLayout {
+        get { urbanScene.street }
+        set { urbanScene.street = newValue }
+    }
+
+    var objects: [UrbanObject] {
+        get { urbanScene.objects }
+        set { urbanScene.objects = newValue }
+    }
 }
 
 extension UrbanScene {
     /// Embeds the current scene without changing any object IDs or values.
+    ///
+    /// The legacy scene stores one street layout. During migration, represent
+    /// that layout as the first positioned RoadSegment so site-level systems
+    /// have real road data to work with. The embedded UrbanScene remains
+    /// unchanged for the current RealityKit compatibility path.
     func embeddedAsSiteScene(
         id: UUID = UUID(),
         name: String = "Untitled Site"
     ) -> SiteScene {
-        SiteScene(id: id, name: name, urbanScene: self)
+        let road = RoadSegment(
+            position: .zero,
+            rotation: 0,
+            length: street.length,
+            elevation: 0,
+            crossSection: street
+        )
+
+        return SiteScene(
+            id: id,
+            name: name,
+            roads: [road],
+            urbanScene: self
+        )
     }
 }
 

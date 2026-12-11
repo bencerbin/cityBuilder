@@ -6,22 +6,28 @@ import simd
 /// RealityKit and SwiftUI both observe this object rather than owning edits themselves.
 @MainActor
 final class SceneStore: ObservableObject {
-    let originalScene: UrbanScene
+    let originalScene: SiteScene
     private let history = SceneHistory()
-    private var activeHistoryTransaction: (label: String, before: UrbanScene)?
+    private var activeHistoryTransaction: (label: String, before: SiteScene)?
 
-    @Published var proposedScene: UrbanScene
+    @Published var proposedScene: SiteScene
     @Published var selectedObjectID: UUID?
     @Published private(set) var canUndo = false
     @Published private(set) var canRedo = false
 
     init(scene: UrbanScene = .demo) {
-        self.originalScene = scene
-        self.proposedScene = scene
+        let siteScene = scene.embeddedAsSiteScene()
+        self.originalScene = siteScene
+        self.proposedScene = siteScene
+    }
+
+    init(siteScene: SiteScene) {
+        self.originalScene = siteScene
+        self.proposedScene = siteScene
     }
 
     func object(with id: UUID) -> UrbanObject? {
-        proposedScene.objects.first { $0.id == id }
+        proposedScene.urbanScene.objects.first { $0.id == id }
     }
 
     /// Begins a transaction for a continuous gesture such as dragging.
@@ -59,22 +65,26 @@ final class SceneStore: ObservableObject {
     }
 
     func moveObject(id: UUID, to position: SIMD3<Float>) {
-        guard let index = proposedScene.objects.firstIndex(where: { $0.id == id }) else { return }
+        guard let index = proposedScene.urbanScene.objects.firstIndex(where: { $0.id == id }) else { return }
 
         let before = proposedScene
-        var scene = proposedScene
+        var scene = proposedScene.urbanScene
         scene.objects[index].position = position
-        proposedScene = scene
+        var siteScene = proposedScene
+        siteScene.urbanScene = scene
+        proposedScene = siteScene
         recordHistoryIfNeeded(label: "Move object", before: before)
     }
 
     func rotateObject(id: UUID, to rotation: Float) {
-        guard let index = proposedScene.objects.firstIndex(where: { $0.id == id }) else { return }
+        guard let index = proposedScene.urbanScene.objects.firstIndex(where: { $0.id == id }) else { return }
 
         let before = proposedScene
-        var scene = proposedScene
+        var scene = proposedScene.urbanScene
         scene.objects[index].rotation = rotation
-        proposedScene = scene
+        var siteScene = proposedScene
+        siteScene.urbanScene = scene
+        proposedScene = siteScene
         recordHistoryIfNeeded(label: "Rotate object", before: before)
     }
 
@@ -85,7 +95,7 @@ final class SceneStore: ObservableObject {
         position: SIMD3<Float>? = nil
     ) -> Bool {
         guard
-            let index = proposedScene.objects.firstIndex(where: { $0.id == id }),
+            let index = proposedScene.urbanScene.objects.firstIndex(where: { $0.id == id }),
             size.x.isFinite,
             size.y.isFinite,
             size.z.isFinite,
@@ -95,28 +105,32 @@ final class SceneStore: ObservableObject {
         else { return false }
 
         let before = proposedScene
-        var scene = proposedScene
+        var scene = proposedScene.urbanScene
         scene.objects[index].size = size
 
         if let position {
             scene.objects[index].position = position
         }
 
-        proposedScene = scene
+        var siteScene = proposedScene
+        siteScene.urbanScene = scene
+        proposedScene = siteScene
         recordHistoryIfNeeded(label: "Resize object", before: before)
         return true
     }
 
     @discardableResult
     func deleteObject(id: UUID) -> Bool {
-        guard proposedScene.objects.contains(where: { $0.id == id }) else {
+        guard proposedScene.urbanScene.objects.contains(where: { $0.id == id }) else {
             return false
         }
 
         let before = proposedScene
-        var scene = proposedScene
+        var scene = proposedScene.urbanScene
         scene.objects.removeAll { $0.id == id }
-        proposedScene = scene
+        var siteScene = proposedScene
+        siteScene.urbanScene = scene
+        proposedScene = siteScene
 
         if selectedObjectID == id {
             selectedObjectID = nil
@@ -129,19 +143,21 @@ final class SceneStore: ObservableObject {
     @discardableResult
     func addObject(_ object: UrbanObject) -> UUID {
         let before = proposedScene
-        var scene = proposedScene
+        var scene = proposedScene.urbanScene
         scene.objects.append(object)
-        proposedScene = scene
+        var siteScene = proposedScene
+        siteScene.urbanScene = scene
+        proposedScene = siteScene
         recordHistoryIfNeeded(label: "Add object", before: before)
         return object.id
     }
 
-    private func recordHistoryIfNeeded(label: String, before: UrbanScene) {
+    private func recordHistoryIfNeeded(label: String, before: SiteScene) {
         guard activeHistoryTransaction == nil else { return }
         recordHistory(label: label, before: before, after: proposedScene)
     }
 
-    private func recordHistory(label: String, before: UrbanScene, after: UrbanScene) {
+    private func recordHistory(label: String, before: SiteScene, after: SiteScene) {
         history.record(label: label, before: before, after: after)
         refreshHistoryState()
     }

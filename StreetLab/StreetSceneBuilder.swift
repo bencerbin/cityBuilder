@@ -86,25 +86,40 @@ struct StreetSceneBuilder {
         let street = Entity()
         street.name = "StreetLayout"
 
-        let sidewalkDepth = layout.length
-        let total = layout.totalWidth
-        var x = -total / 2
+        for segment in layout.segments {
+            let height: Float
+            let y: Float
+            let color: UrbanColor
 
-        addBox(name: "SidewalkWest", size: [layout.sidewalkWidth, 0.18, sidewalkDepth], position: [x + layout.sidewalkWidth / 2, 0, 0], color: .sidewalk, to: street)
-        x += layout.sidewalkWidth
-        addBox(name: "BikeLaneWest", size: [layout.bikeLaneWidth, 0.04, sidewalkDepth], position: [x + layout.bikeLaneWidth / 2, -0.07, 0], color: .bikeLane, to: street)
-        x += layout.bikeLaneWidth
-        addBox(name: "ParkingWest", size: [layout.parkingWidth, 0.06, sidewalkDepth], position: [x + layout.parkingWidth / 2, -0.06, 0], color: .parking, to: street)
-        x += layout.parkingWidth
-        addBox(name: "VehicleLaneWest", size: [layout.vehicleLaneWidth, 0.05, sidewalkDepth], position: [x + layout.vehicleLaneWidth / 2, -0.065, 0], color: .road, to: street)
-        x += layout.vehicleLaneWidth
-        addBox(name: "VehicleLaneEast", size: [layout.vehicleLaneWidth, 0.05, sidewalkDepth], position: [x + layout.vehicleLaneWidth / 2, -0.065, 0], color: .road, to: street)
-        x += layout.vehicleLaneWidth
-        addBox(name: "ParkingEast", size: [layout.parkingWidth, 0.06, sidewalkDepth], position: [x + layout.parkingWidth / 2, -0.06, 0], color: .parking, to: street)
-        x += layout.parkingWidth
-        addBox(name: "BikeLaneEast", size: [layout.bikeLaneWidth, 0.04, sidewalkDepth], position: [x + layout.bikeLaneWidth / 2, -0.07, 0], color: .bikeLane, to: street)
-        x += layout.bikeLaneWidth
-        addBox(name: "SidewalkEast", size: [layout.sidewalkWidth, 0.18, sidewalkDepth], position: [x + layout.sidewalkWidth / 2, 0, 0], color: .sidewalk, to: street)
+            switch segment.kind {
+            case .sidewalk:
+                height = 0.18
+                y = 0
+                color = .sidewalk
+            case .bikeLane:
+                height = 0.04
+                y = -0.07
+                color = .bikeLane
+            case .parking:
+                height = 0.06
+                y = -0.06
+                color = .parking
+            case .vehicleLane:
+                height = 0.05
+                y = -0.065
+                color = .road
+            }
+
+            let centerX = (segment.minX + segment.maxX) / 2
+            let name = "\(segment.kind.rawValue)-\(segment.side.rawValue)"
+            addBox(
+                name: name,
+                size: [segment.width, height, layout.length],
+                position: [centerX, y, 0],
+                color: color,
+                to: street
+            )
+        }
 
         root.addChild(street)
     }

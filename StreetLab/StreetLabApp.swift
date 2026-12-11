@@ -37,6 +37,12 @@ struct StreetLabApp: App {
         .windowStyle(.plain)
         .windowResizability(.contentSize)
 
+        WindowGroup("Site Plan", id: "SitePlan") {
+            SitePlanView(sceneStore: sceneStore)
+        }
+        .windowStyle(.plain)
+        .windowResizability(.contentSize)
+
         ImmersiveSpace(id: "StreetLabSpace") {
             StreetImmersiveView(
                 sceneStore: sceneStore,

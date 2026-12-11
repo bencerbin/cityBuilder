@@ -26,20 +26,185 @@ struct UrbanScene: Codable, Equatable {
     )
 }
 
-struct StreetLayout: Codable, Equatable {
-    var length: Float
+enum StreetSectionKind: String, Codable, Equatable {
+    case vehicleLane
+    case bikeLane
+    case parking
+    case sidewalk
+}
+
+enum StreetSectionSide: String, Codable, Equatable {
+    case negativeX
+    case positiveX
+}
+
+/// Widths on one side of a street, ordered from the vehicle lane toward the
+/// curb. Zero width means that the component is absent on that side.
+struct StreetSideLayout: Codable, Equatable {
     var vehicleLaneWidth: Float
-    var parkingWidth: Float
     var bikeLaneWidth: Float
+    var parkingWidth: Float
     var sidewalkWidth: Float
 
+    init(
+        vehicleLaneWidth: Float = 0,
+        bikeLaneWidth: Float = 0,
+        parkingWidth: Float = 0,
+        sidewalkWidth: Float = 0
+    ) {
+        self.vehicleLaneWidth = vehicleLaneWidth
+        self.bikeLaneWidth = bikeLaneWidth
+        self.parkingWidth = parkingWidth
+        self.sidewalkWidth = sidewalkWidth
+    }
+
     var totalWidth: Float {
-        2 * sidewalkWidth + 2 * parkingWidth + 2 * bikeLaneWidth + 2 * vehicleLaneWidth
+        vehicleLaneWidth + bikeLaneWidth + parkingWidth + sidewalkWidth
+    }
+
+    /// Always returns the legal center-to-curb hierarchy.
+    var segmentsFromCenter: [(StreetSectionKind, Float)] {
+        [
+            (.vehicleLane, vehicleLaneWidth),
+            (.bikeLane, bikeLaneWidth),
+            (.parking, parkingWidth),
+            (.sidewalk, sidewalkWidth)
+        ]
+    }
+}
+
+struct StreetSectionSegment: Equatable {
+    let kind: StreetSectionKind
+    let side: StreetSectionSide
+    let width: Float
+    let minX: Float
+    let maxX: Float
+}
+
+struct StreetLayout: Codable, Equatable {
+    var length: Float
+    var negativeX: StreetSideLayout
+    var positiveX: StreetSideLayout
+
+    /// Compatibility initializer for the original symmetric street model.
+    init(
+        length: Float,
+        vehicleLaneWidth: Float,
+        parkingWidth: Float,
+        bikeLaneWidth: Float,
+        sidewalkWidth: Float
+    ) {
+        self.length = length
+        let side = StreetSideLayout(
+            vehicleLaneWidth: vehicleLaneWidth,
+            bikeLaneWidth: bikeLaneWidth,
+            parkingWidth: parkingWidth,
+            sidewalkWidth: sidewalkWidth
+        )
+        self.negativeX = side
+        self.positiveX = side
+    }
+
+    init(
+        length: Float,
+        negativeX: StreetSideLayout,
+        positiveX: StreetSideLayout
+    ) {
+        self.length = length
+        self.negativeX = negativeX
+        self.positiveX = positiveX
+    }
+
+    var totalWidth: Float {
+        negativeX.totalWidth + positiveX.totalWidth
+    }
+
+    /// Segments are emitted in center-to-curb order on each side.
+    /// Their X ranges remain explicit so renderers do not need to reconstruct
+    /// the ordering independently.
+    var segments: [StreetSectionSegment] {
+        makeSegments(
+            for: negativeX,
+            side: .negativeX,
+            signedOffset: { offset, width in
+                (-(offset + width), -offset)
+            }
+        ) + makeSegments(
+            for: positiveX,
+            side: .positiveX,
+            signedOffset: { offset, width in
+                (offset, offset + width)
+            }
+        )
     }
 
     func contains(_ point: SIMD3<Float>) -> Bool {
-        abs(point.x) <= totalWidth / 2
+        let minimumX = -negativeX.totalWidth
+        let maximumX = positiveX.totalWidth
+
+        return point.x >= minimumX
+            && point.x <= maximumX
             && abs(point.z) <= length / 2
+    }
+
+    private func makeSegments(
+        for side: StreetSideLayout,
+        side sectionSide: StreetSectionSide,
+        signedOffset: (Float, Float) -> (Float, Float)
+    ) -> [StreetSectionSegment] {
+        var offset: Float = 0
+
+        return side.segmentsFromCenter.compactMap { kind, width in
+            guard width > 0 else { return nil }
+            let (minX, maxX) = signedOffset(offset, width)
+            offset += width
+            return StreetSectionSegment(
+                kind: kind,
+                side: sectionSide,
+                width: width,
+                minX: minX,
+                maxX: maxX
+            )
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case length
+        case negativeX
+        case positiveX
+        case vehicleLaneWidth
+        case parkingWidth
+        case bikeLaneWidth
+        case sidewalkWidth
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        length = try container.decode(Float.self, forKey: .length)
+
+        if
+            let negativeX = try container.decodeIfPresent(StreetSideLayout.self, forKey: .negativeX),
+            let positiveX = try container.decodeIfPresent(StreetSideLayout.self, forKey: .positiveX)
+        {
+            self.negativeX = negativeX
+            self.positiveX = positiveX
+        } else {
+            let legacySide = StreetSideLayout(
+                vehicleLaneWidth: try container.decode(Float.self, forKey: .vehicleLaneWidth),
+                bikeLaneWidth: try container.decode(Float.self, forKey: .bikeLaneWidth),
+                parkingWidth: try container.decode(Float.self, forKey: .parkingWidth),
+                sidewalkWidth: try container.decode(Float.self, forKey: .sidewalkWidth)
+            )
+            self.negativeX = legacySide
+            self.positiveX = legacySide
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(length, forKey: .length)
+        try container.encode(negativeX, forKey: .negativeX)
+        try container.encode(positiveX, forKey: .positiveX)
     }
 }
 

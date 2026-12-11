@@ -47,3 +47,4 @@ Each phase should build against `xrsimulator` before the next one begins.
 
 - Add an explicit rotation-snap control to the contextual editing UI. Support free rotation plus selectable 15°, 45° and 90° increments so snapping is user-controlled rather than implicit.
 - Add a toolbar placement preference: choose between a completely free-floating toolbar and a toolbar that automatically appears next to the selected object.
+- Normalize imported USDZ visual bounds and pivots before caching templates, while keeping canonical object position, size, rotation, and plan footprint independent of asset-internal empty space.

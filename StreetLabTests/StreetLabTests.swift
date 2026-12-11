@@ -1,5 +1,6 @@
 import XCTest
 import RealityKit
+import CoreGraphics
 @testable import StreetLab
 
 final class StreetLayoutTests: XCTestCase {
@@ -28,6 +29,69 @@ final class StreetLayoutTests: XCTestCase {
 
         XCTAssertTrue(layout.contains([layout.totalWidth / 2, 0, layout.length / 2]))
         XCTAssertFalse(layout.contains([layout.totalWidth / 2 + 0.01, 0, 0]))
+    }
+
+    func testCrossSectionOrderIsVehicleBikeParkingSidewalkFromCenter() {
+        let layout = StreetLayout(
+            length: 28,
+            negativeX: StreetSideLayout(
+                vehicleLaneWidth: 3,
+                bikeLaneWidth: 1.5,
+                parkingWidth: 2,
+                sidewalkWidth: 3
+            ),
+            positiveX: StreetSideLayout(
+                vehicleLaneWidth: 2.8,
+                bikeLaneWidth: 1.8,
+                parkingWidth: 2.4,
+                sidewalkWidth: 2.5
+            )
+        )
+
+        let negativeKinds = layout.segments
+            .filter { $0.side == .negativeX }
+            .map(\.kind)
+        let positiveKinds = layout.segments
+            .filter { $0.side == .positiveX }
+            .map(\.kind)
+
+        XCTAssertEqual(
+            negativeKinds,
+            [.vehicleLane, .bikeLane, .parking, .sidewalk]
+        )
+        XCTAssertEqual(
+            positiveKinds,
+            [.vehicleLane, .bikeLane, .parking, .sidewalk]
+        )
+    }
+
+    func testCrossSectionSupportsDifferentWidthsOnEachSide() {
+        let layout = StreetLayout(
+            length: 28,
+            negativeX: StreetSideLayout(
+                vehicleLaneWidth: 3,
+                bikeLaneWidth: 1,
+                parkingWidth: 2,
+                sidewalkWidth: 3
+            ),
+            positiveX: StreetSideLayout(
+                vehicleLaneWidth: 2,
+                bikeLaneWidth: 0,
+                parkingWidth: 1.5,
+                sidewalkWidth: 2
+            )
+        )
+
+        XCTAssertEqual(layout.negativeX.totalWidth, 9, accuracy: 0.0001)
+        XCTAssertEqual(layout.positiveX.totalWidth, 5.5, accuracy: 0.0001)
+        XCTAssertEqual(layout.totalWidth, 14.5, accuracy: 0.0001)
+        XCTAssertEqual(
+            layout.segments.filter { $0.side == .positiveX }.count,
+            3
+        )
+        XCTAssertTrue(layout.contains([-8.9, 0, 0]))
+        XCTAssertTrue(layout.contains([5.4, 0, 0]))
+        XCTAssertFalse(layout.contains([5.6, 0, 0]))
     }
 }
 
@@ -79,6 +143,602 @@ final class SiteSceneCompatibilityTests: XCTestCase {
 
         XCTAssertEqual(decoded, site)
         XCTAssertEqual(decoded.extractingUrbanScene(), UrbanScene.demo)
+    }
+
+    @MainActor
+    func testSceneStorePublishesSiteSceneWithoutChangingLegacyPayload() {
+        let store = SceneStore(scene: UrbanScene.demo)
+
+        XCTAssertEqual(store.proposedScene.urbanScene, UrbanScene.demo)
+        XCTAssertEqual(store.originalScene.urbanScene, UrbanScene.demo)
+
+        let object = store.proposedScene.objects[0]
+        store.moveObject(id: object.id, to: [1, 2, 3])
+
+        XCTAssertEqual(store.proposedScene.objects[0].position, [1, 2, 3])
+        XCTAssertEqual(store.originalScene.objects[0].position, object.position)
+    }
+
+    @MainActor
+    func testSiteMetadataSurvivesObjectHistory() {
+        let site = SiteScene(
+            id: UUID(),
+            name: "Metadata Site",
+            boundary: PlanPolygon(points: [[0, 0], [10, 0], [10, 10], [0, 10]]),
+            roads: [RoadSegment(position: [4, 5], rotation: .pi / 2)],
+            terrain: TerrainModel(
+                elevationPoints: [ElevationPoint(position: [2, 3], height: 1.5)]
+            ),
+            urbanScene: .demo
+        )
+        let store = SceneStore(siteScene: site)
+        let object = store.proposedScene.objects[0]
+
+        store.moveObject(id: object.id, to: [2, 3, 4])
+        XCTAssertTrue(store.undo())
+
+        XCTAssertEqual(store.proposedScene.boundary, site.boundary)
+        XCTAssertEqual(store.proposedScene.roads, site.roads)
+        XCTAssertEqual(store.proposedScene.terrain, site.terrain)
+        XCTAssertEqual(store.proposedScene.objects, site.objects)
+    }
+}
+
+final class SiteSceneHistoryTests: XCTestCase {
+    func testHistoryCapStoresAndReturnsSiteSceneValues() {
+        let history = SceneHistory(maximumDepth: 2)
+        let first = SiteScene(id: UUID(), name: "First")
+        var second = first
+        second.name = "Second"
+        var third = second
+        third.name = "Third"
+        var fourth = third
+        fourth.name = "Fourth"
+
+        history.record(label: "First edit", before: first, after: second)
+        history.record(label: "Second edit", before: second, after: third)
+        history.record(label: "Third edit", before: third, after: fourth)
+
+        XCTAssertEqual(history.undoStack.count, 2)
+        XCTAssertEqual(history.undo()?.name, "Third")
+        XCTAssertEqual(history.undo()?.name, "Second")
+        XCTAssertNil(history.undo())
+        XCTAssertEqual(history.redo()?.name, "Third")
+    }
+}
+
+final class RoadPlanGeometryTests: XCTestCase {
+    func testEmbeddingSeedsRoadFromLegacyStreet() {
+        let legacyScene = UrbanScene.demo
+        let site = legacyScene.embeddedAsSiteScene()
+
+        XCTAssertEqual(site.roads.count, 1)
+        XCTAssertEqual(site.roads[0].position, .zero)
+        XCTAssertEqual(site.roads[0].rotation, 0)
+        XCTAssertEqual(site.roads[0].length, legacyScene.street.length)
+        XCTAssertEqual(site.roads[0].crossSection, legacyScene.street)
+
+        // The compatibility payload remains unchanged while site-level road
+        // data is introduced.
+        XCTAssertEqual(site.urbanScene, legacyScene)
+    }
+
+    func testRoadGeometryCreatesOneStripForEachCrossSectionPart() {
+        let road = RoadSegment(crossSection: StreetLayout(
+            length: 20,
+            vehicleLaneWidth: 3,
+            parkingWidth: 2,
+            bikeLaneWidth: 1,
+            sidewalkWidth: 2
+        ))
+
+        let geometry = RoadPlanGeometry.make(from: road)
+
+        XCTAssertEqual(geometry.strips.count, 8)
+        XCTAssertEqual(
+            geometry.totalStripWidth,
+            road.crossSection.totalWidth,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(geometry.strips[0].kind, .vehicleLane)
+        XCTAssertEqual(geometry.strips[0].side, .negativeX)
+        XCTAssertEqual(geometry.strips[4].kind, .vehicleLane)
+        XCTAssertEqual(geometry.strips[4].side, .positiveX)
+    }
+
+    func testRoadGeometryIsCenteredOnRoadPosition() {
+        let road = RoadSegment(
+            position: [10, -4],
+            length: 20,
+            crossSection: StreetLayout(
+                length: 20,
+                vehicleLaneWidth: 3,
+                parkingWidth: 2,
+                bikeLaneWidth: 1,
+                sidewalkWidth: 2
+            )
+        )
+
+        let geometry = RoadPlanGeometry.make(from: road)
+        let polygonCenter = geometry.outerPolygon.reduce(.zero, +) / 4
+
+        XCTAssertEqual(polygonCenter.x, road.position.x, accuracy: 0.0001)
+        XCTAssertEqual(polygonCenter.y, road.position.y, accuracy: 0.0001)
+        XCTAssertEqual(geometry.centerline[0], [10, -14])
+        XCTAssertEqual(geometry.centerline[1], [10, 6])
+    }
+
+    func testRoadRotationRotatesLengthAlongPlanXAxis() {
+        let road = RoadSegment(
+            position: [3, 7],
+            rotation: .pi / 2,
+            length: 12
+        )
+
+        let geometry = RoadPlanGeometry.make(from: road)
+        let direction = geometry.centerline[1] - geometry.centerline[0]
+
+        XCTAssertEqual(direction.x, 12, accuracy: 0.0001)
+        XCTAssertEqual(direction.y, 0, accuracy: 0.0001)
+    }
+
+    func testAsymmetricRoadGeometryUsesSideSpecificExtents() {
+        let road = RoadSegment(
+            crossSection: StreetLayout(
+                length: 20,
+                negativeX: StreetSideLayout(
+                    vehicleLaneWidth: 3,
+                    bikeLaneWidth: 1,
+                    parkingWidth: 2,
+                    sidewalkWidth: 3
+                ),
+                positiveX: StreetSideLayout(
+                    vehicleLaneWidth: 2,
+                    bikeLaneWidth: 0,
+                    parkingWidth: 1.5,
+                    sidewalkWidth: 2
+                )
+            )
+        )
+
+        let geometry = RoadPlanGeometry.make(from: road)
+
+        XCTAssertEqual(geometry.outerPolygon[0].x, -9, accuracy: 0.0001)
+        XCTAssertEqual(geometry.outerPolygon[1].x, 5.5, accuracy: 0.0001)
+        XCTAssertEqual(
+            geometry.strips.filter { $0.side == .positiveX }.count,
+            3
+        )
+    }
+}
+
+final class PlanViewportTests: XCTestCase {
+    private let bounds = PlanBounds(
+        minX: -10,
+        maxX: 10,
+        minZ: -20,
+        maxZ: 20
+    )
+
+    func testWorldScreenWorldRoundTripPreservesCoordinates() {
+        let viewport = PlanViewport(
+            bounds: bounds,
+            canvasSize: CGSize(width: 800, height: 600),
+            padding: 20
+        )
+        let worldPoint: SIMD2<Float> = [2.5, -7]
+
+        let screenPoint = viewport.screenPoint(for: worldPoint)
+        let roundTrip = viewport.worldPoint(from: screenPoint)
+
+        XCTAssertEqual(roundTrip.x, worldPoint.x, accuracy: 0.0001)
+        XCTAssertEqual(roundTrip.y, worldPoint.y, accuracy: 0.0001)
+    }
+
+    func testWorldBoundsMapToFittedPlanEdges() {
+        let viewport = PlanViewport(
+            bounds: bounds,
+            canvasSize: CGSize(width: 800, height: 600),
+            padding: 20
+        )
+
+        let topLeft = viewport.screenPoint(for: [bounds.minX, bounds.maxZ])
+        let bottomRight = viewport.screenPoint(for: [bounds.maxX, bounds.minZ])
+
+        // The site is taller than the canvas is wide, so aspect-preserving
+        // fitting leaves centered horizontal letterboxing.
+        XCTAssertEqual(topLeft.x, 260, accuracy: 0.0001)
+        XCTAssertEqual(topLeft.y, 20, accuracy: 0.0001)
+        XCTAssertEqual(bottomRight.x, 540, accuracy: 0.0001)
+        XCTAssertEqual(bottomRight.y, 580, accuracy: 0.0001)
+    }
+
+    func testViewportUsesSameScaleOnBothPlanAxes() {
+        let viewport = PlanViewport(
+            bounds: bounds,
+            canvasSize: CGSize(width: 800, height: 600),
+            padding: 20
+        )
+
+        let xDistance = viewport.screenPoint(for: [1, 0]).x
+            - viewport.screenPoint(for: [0, 0]).x
+        let zDistance = viewport.screenPoint(for: [0, 1]).y
+            - viewport.screenPoint(for: [0, 0]).y
+
+        XCTAssertEqual(abs(xDistance), abs(zDistance), accuracy: 0.0001)
+    }
+
+    func testDegenerateViewportStillProducesFiniteCoordinates() {
+        let viewport = PlanViewport(
+            bounds: PlanBounds(minX: 0, maxX: 0, minZ: 0, maxZ: 0),
+            canvasSize: .zero,
+            padding: 0
+        )
+
+        let screenPoint = viewport.screenPoint(for: [0, 0])
+        let worldPoint = viewport.worldPoint(from: screenPoint)
+
+        XCTAssertTrue(screenPoint.x.isFinite)
+        XCTAssertTrue(screenPoint.y.isFinite)
+        XCTAssertTrue(worldPoint.x.isFinite)
+        XCTAssertTrue(worldPoint.y.isFinite)
+    }
+}
+
+final class ObjectPlanGeometryTests: XCTestCase {
+    func testProjectionPreservesCanonicalIdentityAndMetadata() {
+        let objectID = UUID()
+        let object = UrbanObject(
+            id: objectID,
+            kind: .apartmentBlock,
+            assetID: "apartment-block-usdz",
+            position: [4, 12, -6],
+            size: [8, 12, 5],
+            rotation: 0.25,
+            color: .coolBuilding
+        )
+
+        let geometry = ObjectPlanGeometry.make(from: object)
+
+        XCTAssertEqual(geometry.id, objectID)
+        XCTAssertEqual(geometry.kind, object.kind)
+        XCTAssertEqual(geometry.assetID, object.assetID)
+        XCTAssertEqual(geometry.color, object.color)
+        XCTAssertEqual(geometry.position, [4, -6])
+        XCTAssertEqual(geometry.footprintSize, [8, 5])
+        XCTAssertEqual(geometry.height, 12)
+        XCTAssertEqual(geometry.rotation, object.rotation)
+    }
+
+    func testUnrotatedFootprintIsCenteredOnObjectPosition() {
+        let object = UrbanObject(
+            kind: .building,
+            position: [10, 4, -3],
+            size: [8, 6, 4],
+            color: .warmBuilding
+        )
+
+        let geometry = ObjectPlanGeometry.make(from: object)
+        let expected: [SIMD2<Float>] = [
+            [6, -5],
+            [14, -5],
+            [14, -1],
+            [6, -1]
+        ]
+
+        XCTAssertEqual(geometry.footprint, expected)
+        XCTAssertEqual(
+            geometry.footprint.reduce(.zero, +) / 4,
+            geometry.position
+        )
+    }
+
+    func testRotatedFootprintUsesSameXZRotationConventionAsRoadGeometry() {
+        let object = UrbanObject(
+            kind: .building,
+            position: [2, 0, 3],
+            size: [4, 7, 6],
+            rotation: .pi / 2,
+            color: .warmBuilding
+        )
+
+        let geometry = ObjectPlanGeometry.make(from: object)
+        let xValues = geometry.footprint.map(\.x)
+        let zValues = geometry.footprint.map(\.y)
+
+        XCTAssertEqual(xValues.min() ?? 0, -1, accuracy: 0.0001)
+        XCTAssertEqual(xValues.max() ?? 0, 5, accuracy: 0.0001)
+        XCTAssertEqual(zValues.min() ?? 0, 1, accuracy: 0.0001)
+        XCTAssertEqual(zValues.max() ?? 0, 5, accuracy: 0.0001)
+        XCTAssertEqual(
+            geometry.footprint.reduce(.zero, +) / 4,
+            geometry.position
+        )
+    }
+
+    func testAssetIdentityDoesNotChangeCanonicalFootprint() {
+        let procedural = UrbanObject(
+            kind: .building,
+            position: [1, 2, 3],
+            size: [6, 10, 4],
+            rotation: 0.4,
+            color: .warmBuilding
+        )
+        let imported = UrbanObject(
+            id: procedural.id,
+            kind: .apartmentBlock,
+            assetID: "offset-usdz",
+            position: procedural.position,
+            size: procedural.size,
+            rotation: procedural.rotation,
+            color: procedural.color
+        )
+
+        XCTAssertEqual(
+            ObjectPlanGeometry.make(from: procedural).footprint,
+            ObjectPlanGeometry.make(from: imported).footprint
+        )
+    }
+}
+
+final class SitePlanProjectionTests: XCTestCase {
+    func testDemoProjectionContainsSeededRoadAndAllCanonicalObjects() {
+        let siteID = UUID()
+        let site = UrbanScene.demo.embeddedAsSiteScene(
+            id: siteID,
+            name: "Demo Site"
+        )
+
+        let projection = SitePlanProjection.make(from: site)
+
+        XCTAssertEqual(projection.siteID, siteID)
+        XCTAssertEqual(projection.name, "Demo Site")
+        XCTAssertEqual(projection.roads.count, site.roads.count)
+        XCTAssertEqual(projection.objects.map(\.id), site.objects.map(\.id))
+        XCTAssertEqual(projection.roads[0].roadID, site.roads[0].id)
+        XCTAssertEqual(projection.objects[0], ObjectPlanGeometry.make(from: site.objects[0]))
+    }
+
+    func testProjectionUsesExistingRoadAndObjectGeometryBuilders() {
+        let object = UrbanObject(
+            kind: .building,
+            position: [4, 3, 6],
+            size: [5, 7, 9],
+            rotation: .pi / 4,
+            color: .warmBuilding
+        )
+        let road = RoadSegment(
+            position: [-4, -6],
+            rotation: .pi / 2,
+            length: 18
+        )
+        let site = SiteScene(
+            boundary: PlanPolygon(points: [[-20, -20], [20, -20], [20, 20], [-20, 20]]),
+            roads: [road],
+            urbanScene: UrbanScene(street: UrbanScene.demo.street, objects: [object])
+        )
+
+        let projection = SitePlanProjection.make(from: site)
+
+        XCTAssertEqual(
+            projection.roads,
+            [RoadPlanGeometry.make(from: road)]
+        )
+        XCTAssertEqual(
+            projection.objects,
+            [ObjectPlanGeometry.make(from: object)]
+        )
+    }
+
+    func testProjectionReadsCanonicalRoadsInsteadOfLegacyStreetLayout() {
+        let canonicalRoad = RoadSegment(
+            position: [12, -8],
+            rotation: .pi / 4,
+            length: 11,
+            crossSection: StreetLayout(
+                length: 11,
+                vehicleLaneWidth: 2,
+                parkingWidth: 1,
+                bikeLaneWidth: 1,
+                sidewalkWidth: 2
+            )
+        )
+        let legacyStreet = StreetLayout(
+            length: 99,
+            vehicleLaneWidth: 8,
+            parkingWidth: 7,
+            bikeLaneWidth: 6,
+            sidewalkWidth: 5
+        )
+        let site = SiteScene(
+            roads: [canonicalRoad],
+            urbanScene: UrbanScene(street: legacyStreet, objects: [])
+        )
+
+        let projection = SitePlanProjection.make(from: site)
+
+        XCTAssertEqual(projection.roads.count, 1)
+        XCTAssertEqual(projection.roads[0], RoadPlanGeometry.make(from: canonicalRoad))
+        XCTAssertNotEqual(
+            projection.roads[0],
+            RoadPlanGeometry.make(
+                from: RoadSegment(
+                    position: canonicalRoad.position,
+                    rotation: canonicalRoad.rotation,
+                    length: legacyStreet.length,
+                    crossSection: legacyStreet
+                )
+            )
+        )
+    }
+
+    func testProjectionBoundsIncludeBoundaryRoadObjectAndTerrain() {
+        let site = SiteScene(
+            boundary: PlanPolygon(points: [[-2, -1], [2, -1], [2, 1], [-2, 1]]),
+            roads: [RoadSegment(position: [20, 30], length: 10)],
+            terrain: TerrainModel(
+                elevationPoints: [ElevationPoint(position: [100, 80], height: 4)]
+            ),
+            urbanScene: UrbanScene(
+                street: UrbanScene.demo.street,
+                objects: [UrbanObject(
+                    kind: .building,
+                    position: [-40, 0, -50],
+                    size: [6, 8, 4],
+                    color: .warmBuilding
+                )]
+            )
+        )
+
+        let bounds = SitePlanProjection.make(from: site).bounds
+
+        XCTAssertEqual(bounds.minX, -43, accuracy: 0.0001)
+        XCTAssertEqual(bounds.maxX, 100, accuracy: 0.0001)
+        XCTAssertEqual(bounds.minZ, -52, accuracy: 0.0001)
+        XCTAssertEqual(bounds.maxZ, 80, accuracy: 0.0001)
+    }
+
+    func testEmptySiteDoesNotInventRoadGeometry() {
+        let site = SiteScene(
+            urbanScene: UrbanScene(
+                street: UrbanScene.demo.street,
+                objects: []
+            )
+        )
+
+        let projection = SitePlanProjection.make(from: site)
+
+        XCTAssertTrue(projection.boundary.isEmpty)
+        XCTAssertTrue(projection.roads.isEmpty)
+        XCTAssertTrue(projection.objects.isEmpty)
+        XCTAssertEqual(projection.bounds, .defaultBounds)
+    }
+
+    @MainActor
+    func testProjectionTracksSceneStoreProposedSceneAfterObjectMove() {
+        let store = SceneStore(scene: UrbanScene.demo)
+        let object = store.proposedScene.objects[0]
+        let before = SitePlanProjection.make(from: store.proposedScene)
+
+        store.moveObject(id: object.id, to: [3, object.position.y, 9])
+
+        let after = SitePlanProjection.make(from: store.proposedScene)
+        guard let moved = after.objects.first(where: { $0.id == object.id }) else {
+            XCTFail("Moved object was not projected")
+            return
+        }
+
+        XCTAssertNotEqual(before.objects.first { $0.id == object.id }?.position, moved.position)
+        XCTAssertEqual(moved.position, [3, 9])
+        XCTAssertEqual(after.roads, before.roads)
+    }
+}
+
+final class SitePlanInteractionGeometryTests: XCTestCase {
+    func testFrameSharesProjectionBoundsWithViewport() {
+        let site = UrbanScene.demo.embeddedAsSiteScene()
+        let frame = SitePlanFrame(
+            site: site,
+            canvasSize: CGSize(width: 800, height: 600)
+        )
+
+        XCTAssertEqual(
+            frame.projection,
+            SitePlanProjection.make(from: site)
+        )
+        XCTAssertEqual(frame.viewport.bounds, frame.projection.bounds)
+    }
+
+    func testHitTesterFindsObjectFromScreenPoint() {
+        let object = UrbanObject(
+            kind: .building,
+            position: [4, 2, -3],
+            size: [6, 8, 4],
+            color: .warmBuilding
+        )
+        let site = SiteScene(
+            urbanScene: UrbanScene(
+                street: UrbanScene.demo.street,
+                objects: [object]
+            )
+        )
+        let frame = SitePlanFrame(
+            site: site,
+            canvasSize: CGSize(width: 800, height: 600)
+        )
+        let screenPoint = frame.viewport.screenPoint(for: [4, -3])
+
+        XCTAssertEqual(
+            PlanHitTester.hitTest(screenPoint: screenPoint, in: frame),
+            .object(object.id)
+        )
+    }
+
+    func testHitTesterFindsRoadFromScreenPoint() {
+        let road = RoadSegment(position: [5, -4], length: 18)
+        let site = SiteScene(
+            roads: [road],
+            urbanScene: UrbanScene(
+                street: UrbanScene.demo.street,
+                objects: []
+            )
+        )
+        let frame = SitePlanFrame(
+            site: site,
+            canvasSize: CGSize(width: 800, height: 600)
+        )
+        let screenPoint = frame.viewport.screenPoint(for: road.position)
+
+        XCTAssertEqual(
+            PlanHitTester.hitTest(screenPoint: screenPoint, in: frame),
+            .road(road.id)
+        )
+    }
+
+    func testObjectWinsWhenItOverlapsRoadGeometry() {
+        let object = UrbanObject(
+            kind: .building,
+            position: .zero,
+            size: [4, 8, 4],
+            color: .warmBuilding
+        )
+        let road = RoadSegment(position: .zero, length: 18)
+        let site = SiteScene(
+            roads: [road],
+            urbanScene: UrbanScene(
+                street: UrbanScene.demo.street,
+                objects: [object]
+            )
+        )
+        let frame = SitePlanFrame(
+            site: site,
+            canvasSize: CGSize(width: 800, height: 600)
+        )
+        let screenPoint = frame.viewport.screenPoint(for: .zero)
+
+        XCTAssertEqual(
+            PlanHitTester.hitTest(screenPoint: screenPoint, in: frame),
+            .object(object.id)
+        )
+    }
+
+    func testHitTesterReturnsEmptyForUncoveredPoint() {
+        let site = SiteScene(
+            urbanScene: UrbanScene(
+                street: UrbanScene.demo.street,
+                objects: []
+            )
+        )
+        let frame = SitePlanFrame(
+            site: site,
+            canvasSize: CGSize(width: 800, height: 600)
+        )
+        let screenPoint = frame.viewport.screenPoint(for: [9, 9])
+
+        XCTAssertEqual(
+            PlanHitTester.hitTest(screenPoint: screenPoint, in: frame),
+            .empty
+        )
     }
 }
 
