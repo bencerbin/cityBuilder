@@ -146,6 +146,26 @@ final class PlacementStore: ObservableObject {
         self.session = session
     }
 
+    func updatePreview(
+        at point: SIMD3<Float>,
+        in site: SiteScene
+    ) {
+        guard let road = site.roads.first else {
+            updatePreview(at: point, in: site.primaryRoadLayout)
+            return
+        }
+
+        guard var session, state == .placing else { return }
+        let resolution = PlacementSolver.resolve(
+            point: point,
+            in: road,
+            preservingHeight: session.position.y
+        )
+        session.position = resolution.position
+        session.isValid = resolution.isValid
+        self.session = session
+    }
+
     func updatePreviewRotation(_ rotation: Float) {
         guard var session, state == .placing else { return }
         session.rotation = rotation

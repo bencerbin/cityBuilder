@@ -2,27 +2,63 @@ import SwiftUI
 
 /// SwiftUI presentation of the canonical SiteScene as a top-down plan.
 ///
-/// This view is currently a rendering surface. Its geometry comes from the
-/// SitePlanProjection, while future selection and dragging can be layered on
-/// without changing the projection or renderer.
+/// Geometry comes from SitePlanProjection; selection and drag gestures mutate
+/// only the canonical SiteScene through SceneStore.
 struct SitePlanView: View {
     @ObservedObject var sceneStore: SceneStore
+    @State private var dragSession: SitePlanDragSession?
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 12) {
-                Canvas { context, size in
-                    let frame = SitePlanFrame(
-                        site: sceneStore.proposedScene,
-                        canvasSize: size
-                    )
-                    SitePlanRenderer.draw(
-                        frame,
-                        in: &context
+                GeometryReader { geometry in
+                    Canvas { context, size in
+                        let frame = SitePlanFrame(
+                            site: sceneStore.proposedScene,
+                            canvasSize: size
+                        )
+                        SitePlanRenderer.draw(
+                            frame,
+                            selection: sceneStore.selection,
+                            in: &context
+                        )
+                    }
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                            .onChanged { value in
+                                let frame = SitePlanFrame(
+                                    site: sceneStore.proposedScene,
+                                    canvasSize: geometry.size
+                                )
+
+                                if dragSession == nil {
+                                    guard let session = beginDrag(
+                                        at: value.startLocation,
+                                        in: frame
+                                    ) else { return }
+                                    dragSession = session
+                                }
+
+                                guard let dragSession else { return }
+                                updateDrag(dragSession, at: value.location)
+                            }
+                            .onEnded { _ in
+                                sceneStore.endHistoryTransaction()
+                                dragSession = nil
+                            }
                     )
                 }
                 .background(Color.black.opacity(0.08))
                 .clipShape(RoundedRectangle(cornerRadius: 18))
+                .frame(minHeight: 420)
+
+                if let selectedRoadID {
+                    RoadEditorView(
+                        sceneStore: sceneStore,
+                        roadID: selectedRoadID
+                    )
+                }
 
                 HStack(spacing: 16) {
                     Label(
@@ -44,11 +80,147 @@ struct SitePlanView: View {
         }
         .frame(minWidth: 600, minHeight: 500)
     }
+
+    private var selectedRoadID: UUID? {
+        switch sceneStore.selection {
+        case .road(let roadID), .roadStrip(let roadID, _, _):
+            return roadID
+        case .object, .none:
+            return nil
+        }
+    }
+
+    private func beginDrag(
+        at screenPoint: CGPoint,
+        in frame: SitePlanFrame
+    ) -> SitePlanDragSession? {
+        let hit = PlanHitTester.hitTest(
+            screenPoint: screenPoint,
+            in: frame,
+            selection: sceneStore.selection
+        )
+        let startWorldPoint = frame.viewport.worldPoint(from: screenPoint)
+
+        switch hit {
+        case .object(let objectID):
+            guard let object = sceneStore.object(with: objectID) else {
+                sceneStore.selection = nil
+                return nil
+            }
+
+            sceneStore.selection = .object(objectID)
+            sceneStore.beginHistoryTransaction("Move object")
+            return SitePlanDragSession(
+                target: .object(objectID),
+                viewport: frame.viewport,
+                startWorldPoint: startWorldPoint,
+                initialObjectPosition: object.position,
+                initialRoadPosition: nil
+            )
+
+        case .road(let roadID):
+            guard let road = sceneStore.road(with: roadID) else {
+                sceneStore.selection = nil
+                return nil
+            }
+
+            sceneStore.selection = .road(roadID)
+            sceneStore.beginHistoryTransaction("Move road")
+            return SitePlanDragSession(
+                target: .road(roadID),
+                viewport: frame.viewport,
+                startWorldPoint: startWorldPoint,
+                initialObjectPosition: nil,
+                initialRoadPosition: road.position
+            )
+
+        case .roadStrip(let roadID, let side, let kind):
+            guard let road = sceneStore.road(with: roadID) else {
+                sceneStore.selection = nil
+                return nil
+            }
+
+            sceneStore.selection = .roadStrip(roadID, side, kind)
+            sceneStore.beginHistoryTransaction("Move road")
+            return SitePlanDragSession(
+                target: .road(roadID),
+                viewport: frame.viewport,
+                startWorldPoint: startWorldPoint,
+                initialObjectPosition: nil,
+                initialRoadPosition: road.position
+            )
+
+        case .roadEnd(let roadID, let end):
+            guard let road = sceneStore.road(with: roadID) else {
+                return nil
+            }
+
+            sceneStore.selection = .road(roadID)
+            sceneStore.beginHistoryTransaction("Resize road")
+            return SitePlanDragSession(
+                target: .roadEnd(roadID, end),
+                viewport: frame.viewport,
+                startWorldPoint: startWorldPoint,
+                initialObjectPosition: nil,
+                initialRoadPosition: road.position
+            )
+
+        case .empty:
+            sceneStore.selection = nil
+            return nil
+        }
+    }
+
+    private func updateDrag(
+        _ session: SitePlanDragSession,
+        at screenPoint: CGPoint
+    ) {
+        let worldPoint = session.viewport.worldPoint(from: screenPoint)
+        let delta = worldPoint - session.startWorldPoint
+
+        switch session.target {
+        case .object(let objectID):
+            guard let initialPosition = session.initialObjectPosition else { return }
+            sceneStore.moveObject(
+                id: objectID,
+                to: initialPosition + SIMD3<Float>(delta.x, 0, delta.y)
+            )
+
+        case .road(let roadID):
+            guard let initialPosition = session.initialRoadPosition else { return }
+            sceneStore.moveRoad(
+                id: roadID,
+                to: initialPosition + delta
+            )
+
+        case .roadEnd(let roadID, let end):
+            guard let road = sceneStore.road(with: roadID) else { return }
+            let direction = SIMD2<Float>(
+                sin(road.rotation),
+                cos(road.rotation)
+            )
+            let signedDistance = simd_dot(
+                worldPoint - road.position,
+                direction
+            )
+            let length: Float
+
+            switch end {
+            case .negative:
+                length = max(1, -signedDistance * 2)
+            case .positive:
+                length = max(1, signedDistance * 2)
+            }
+
+            sceneStore.resizeRoad(id: roadID, to: length)
+        }
+    }
 }
 
 private enum SitePlanRenderer {
     static func draw(
         _ frame: SitePlanFrame,
+        selection: SiteSelection?,
         in context: inout GraphicsContext
     ) {
         let projection = frame.projection
@@ -85,6 +257,14 @@ private enum SitePlanRenderer {
                 size: size
             )
         }
+
+        drawSelectionOverlay(
+            selection,
+            projection: projection,
+            in: &context,
+            viewport: viewport,
+            size: size
+        )
     }
 
     private static func drawTerrain(
@@ -186,6 +366,132 @@ private enum SitePlanRenderer {
             with: .color(.white.opacity(0.75)),
             lineWidth: 1
         )
+    }
+
+    private static func drawSelectionOverlay(
+        _ selection: SiteSelection?,
+        projection: SitePlanProjection,
+        in context: inout GraphicsContext,
+        viewport: PlanViewport,
+        size: CGSize
+    ) {
+        guard let selection else { return }
+
+        switch selection {
+        case .object(let objectID):
+            guard let object = projection.objects.first(where: { $0.id == objectID }) else {
+                return
+            }
+
+            let path = polygonPath(
+                object.footprint,
+                viewport: viewport,
+                size: size
+            )
+            context.fill(path, with: .color(.accentColor.opacity(0.18)))
+            context.stroke(
+                path,
+                with: .color(.accentColor),
+                lineWidth: 3
+            )
+
+        case .road(let roadID):
+            guard let road = projection.roads.first(where: { $0.roadID == roadID }) else {
+                return
+            }
+
+            drawSelectedRoad(
+                road,
+                in: &context,
+                viewport: viewport,
+                size: size
+            )
+
+        case .roadStrip(let roadID, let side, let kind):
+            guard let road = projection.roads.first(where: { $0.roadID == roadID }) else {
+                return
+            }
+
+            drawSelectedRoad(
+                road,
+                in: &context,
+                viewport: viewport,
+                size: size
+            )
+
+            if let strip = road.strips.first(where: {
+                $0.side == side && $0.kind == kind
+            }) {
+                let stripPath = polygonPath(
+                    strip.polygon,
+                    viewport: viewport,
+                    size: size
+                )
+                context.fill(stripPath, with: .color(.accentColor.opacity(0.22)))
+                context.stroke(
+                    stripPath,
+                    with: .color(.accentColor),
+                    lineWidth: 3
+                )
+            }
+        }
+
+        if let roadID = selectedRoadID(from: selection),
+           let road = projection.roads.first(where: { $0.roadID == roadID }) {
+            drawRoadResizeHandles(
+                for: road,
+                in: &context,
+                viewport: viewport
+            )
+        }
+    }
+
+    private static func drawSelectedRoad(
+        _ road: RoadPlanGeometry,
+        in context: inout GraphicsContext,
+        viewport: PlanViewport,
+        size: CGSize
+    ) {
+        let outerPath = polygonPath(
+            road.outerPolygon,
+            viewport: viewport,
+            size: size
+        )
+        context.stroke(
+            outerPath,
+            with: .color(.accentColor),
+            lineWidth: 3
+        )
+    }
+
+    private static func drawRoadResizeHandles(
+        for road: RoadPlanGeometry,
+        in context: inout GraphicsContext,
+        viewport: PlanViewport
+    ) {
+        for point in road.centerline {
+            let mapped = viewport.screenPoint(for: point)
+            let radius: CGFloat = 7
+            let handle = Path(
+                ellipseIn: CGRect(
+                    x: mapped.x - radius,
+                    y: mapped.y - radius,
+                    width: radius * 2,
+                    height: radius * 2
+                )
+            )
+            context.fill(handle, with: .color(.accentColor))
+            context.stroke(handle, with: .color(.white), lineWidth: 1)
+        }
+    }
+
+    private static func selectedRoadID(from selection: SiteSelection?) -> UUID? {
+        switch selection {
+        case .road(let roadID), .roadStrip(let roadID, _, _):
+            return roadID
+        case .object, .none:
+            return nil
+        }
     }
 
     private static func polygonPath(

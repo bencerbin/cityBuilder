@@ -2,9 +2,16 @@ import CoreGraphics
 import Foundation
 import simd
 
+enum RoadEnd: Equatable {
+    case negative
+    case positive
+}
+
 enum SitePlanHit: Equatable {
     case object(UUID)
     case road(UUID)
+    case roadStrip(UUID, StreetSectionSide, StreetSectionKind)
+    case roadEnd(UUID, RoadEnd)
     case empty
 }
 
@@ -16,8 +23,21 @@ enum SitePlanHit: Equatable {
 enum PlanHitTester {
     static func hitTest(
         screenPoint: CGPoint,
-        in frame: SitePlanFrame
+        in frame: SitePlanFrame,
+        selection: SiteSelection? = nil
     ) -> SitePlanHit {
+        if let selectedRoadID = selectedRoadID(from: selection),
+           let selectedRoad = frame.projection.roads.first(where: {
+               $0.roadID == selectedRoadID
+           }),
+           let roadEndHit = hitRoadEnd(
+               screenPoint: screenPoint,
+               road: selectedRoad,
+               viewport: frame.viewport
+           ) {
+            return roadEndHit
+        }
+
         let worldPoint = frame.viewport.worldPoint(from: screenPoint)
         return hitTest(worldPoint: worldPoint, in: frame.projection)
     }
@@ -32,10 +52,9 @@ enum PlanHitTester {
         }
 
         for road in projection.roads.reversed() {
-            if road.strips.reversed().contains(where: {
-                contains(worldPoint, in: $0.polygon)
-            }) {
-                return .road(road.roadID)
+            for strip in road.strips.reversed()
+            where contains(worldPoint, in: strip.polygon) {
+                return .roadStrip(road.roadID, strip.side, strip.kind)
             }
 
             if contains(worldPoint, in: road.outerPolygon) {
@@ -44,6 +63,42 @@ enum PlanHitTester {
         }
 
         return .empty
+    }
+
+    private static func selectedRoadID(from selection: SiteSelection?) -> UUID? {
+        switch selection {
+        case .road(let roadID), .roadStrip(let roadID, _, _):
+            return roadID
+        case .object, .none:
+            return nil
+        }
+    }
+
+    private static func hitRoadEnd(
+        screenPoint: CGPoint,
+        road: RoadPlanGeometry,
+        viewport: PlanViewport
+    ) -> SitePlanHit? {
+        guard road.centerline.count >= 2 else { return nil }
+
+        let negative = viewport.screenPoint(for: road.centerline[0])
+        let positive = viewport.screenPoint(for: road.centerline[1])
+        let hitRadius: CGFloat = 14
+
+        if distanceSquared(screenPoint, negative) <= hitRadius * hitRadius {
+            return .roadEnd(road.roadID, .negative)
+        }
+        if distanceSquared(screenPoint, positive) <= hitRadius * hitRadius {
+            return .roadEnd(road.roadID, .positive)
+        }
+
+        return nil
+    }
+
+    private static func distanceSquared(_ lhs: CGPoint, _ rhs: CGPoint) -> CGFloat {
+        let dx = lhs.x - rhs.x
+        let dy = lhs.y - rhs.y
+        return dx * dx + dy * dy
     }
 
     private static func contains(

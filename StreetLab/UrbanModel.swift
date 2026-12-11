@@ -26,14 +26,14 @@ struct UrbanScene: Codable, Equatable {
     )
 }
 
-enum StreetSectionKind: String, Codable, Equatable {
+enum StreetSectionKind: String, Codable, Equatable, CaseIterable {
     case vehicleLane
     case bikeLane
     case parking
     case sidewalk
 }
 
-enum StreetSectionSide: String, Codable, Equatable {
+enum StreetSectionSide: String, Codable, Equatable, CaseIterable {
     case negativeX
     case positiveX
 }
@@ -70,6 +70,24 @@ struct StreetSideLayout: Codable, Equatable {
             (.parking, parkingWidth),
             (.sidewalk, sidewalkWidth)
         ]
+    }
+
+    func width(for kind: StreetSectionKind) -> Float {
+        switch kind {
+        case .vehicleLane: return vehicleLaneWidth
+        case .bikeLane: return bikeLaneWidth
+        case .parking: return parkingWidth
+        case .sidewalk: return sidewalkWidth
+        }
+    }
+
+    mutating func setWidth(_ width: Float, for kind: StreetSectionKind) {
+        switch kind {
+        case .vehicleLane: vehicleLaneWidth = width
+        case .bikeLane: bikeLaneWidth = width
+        case .parking: parkingWidth = width
+        case .sidewalk: sidewalkWidth = width
+        }
     }
 }
 
@@ -139,6 +157,10 @@ struct StreetLayout: Codable, Equatable {
     }
 
     func contains(_ point: SIMD3<Float>) -> Bool {
+        contains(point, length: length)
+    }
+
+    func contains(_ point: SIMD3<Float>, length: Float) -> Bool {
         let minimumX = -negativeX.totalWidth
         let maximumX = positiveX.totalWidth
 

@@ -12,16 +12,27 @@ struct StreetSceneBuilder {
     }
 
     func makeScene(from model: UrbanScene = .demo) -> Entity {
+        makeScene(from: model.embeddedAsSiteScene())
+    }
+
+    func makeScene(from site: SiteScene) -> Entity {
         let root = Entity()
         root.name = "StreetLabScene"
 
-        addStreet(to: root, layout: model.street)
-        model.objects.forEach { add($0, to: root) }
+        addRoads(to: root, roads: site.roads)
+        site.urbanSceneProjection.objects.forEach { add($0, to: root) }
         addSelectionSurface(to: root)
 
         // Keep the scene close to eye level in the simulator while retaining metre units.
         root.position = [0, -0.02, 0]
         return root
+    }
+
+    /// Replaces only the derived road hierarchy. Object entities and their
+    /// stable registry identities remain untouched during road edits.
+    func replaceRoads(in root: Entity, roads: [RoadSegment]) {
+        root.findEntity(named: "Roads")?.removeFromParent()
+        addRoads(to: root, roads: roads)
     }
 
     /// Builds a transient visual preview for an active catalogue placement.
@@ -82,11 +93,24 @@ struct StreetSceneBuilder {
         root.addChild(surface)
     }
 
-    private func addStreet(to root: Entity, layout: StreetLayout) {
-        let street = Entity()
-        street.name = "StreetLayout"
+    private func addRoads(to root: Entity, roads: [RoadSegment]) {
+        let roadsEntity = Entity()
+        roadsEntity.name = "Roads"
 
-        for segment in layout.segments {
+        for road in roads {
+            addRoad(road, to: roadsEntity)
+        }
+
+        root.addChild(roadsEntity)
+    }
+
+    private func addRoad(_ road: RoadSegment, to parent: Entity) {
+        let street = Entity()
+        street.name = "Road-\(road.id.uuidString)"
+        street.position = [road.position.x, road.elevation, road.position.y]
+        street.orientation = simd_quatf(angle: road.rotation, axis: [0, 1, 0])
+
+        for segment in road.crossSection.segments {
             let height: Float
             let y: Float
             let color: UrbanColor
@@ -114,14 +138,14 @@ struct StreetSceneBuilder {
             let name = "\(segment.kind.rawValue)-\(segment.side.rawValue)"
             addBox(
                 name: name,
-                size: [segment.width, height, layout.length],
+                size: [segment.width, height, road.length],
                 position: [centerX, y, 0],
                 color: color,
                 to: street
             )
         }
 
-        root.addChild(street)
+        parent.addChild(street)
     }
 
     @discardableResult

@@ -76,19 +76,57 @@ struct SiteScene: Codable, Equatable, Identifiable {
 
     /// Compatibility projection for systems that still operate on UrbanScene.
     var urbanSceneProjection: UrbanScene {
-        urbanScene
+        var projection = urbanScene
+        projection.street = street
+        return projection
+    }
+
+    /// Layout used by the current placement constraints while the immersive
+    /// object pipeline is being migrated to the site document. The first road
+    /// is the active street for the MVP; future placement can resolve the
+    /// containing road instead.
+    var primaryRoadLayout: StreetLayout {
+        street
     }
 
     // Transitional forwarding properties keep current callers source-
     // compatible while SceneStore migrates to SiteScene.
     var street: StreetLayout {
-        get { urbanScene.street }
-        set { urbanScene.street = newValue }
+        get {
+            guard let road = roads.first else { return urbanScene.street }
+            var layout = road.crossSection
+            layout.length = road.length
+            return layout
+        }
+        set {
+            urbanScene.street = newValue
+
+            if roads.isEmpty {
+                roads.append(
+                    RoadSegment(
+                        length: newValue.length,
+                        crossSection: newValue
+                    )
+                )
+            } else {
+                roads[0].length = newValue.length
+                roads[0].crossSection = newValue
+            }
+        }
     }
 
     var objects: [UrbanObject] {
         get { urbanScene.objects }
         set { urbanScene.objects = newValue }
+    }
+
+    /// Keeps the transitional embedded payload serialization-compatible with
+    /// the authoritative first road without making it a second edit source.
+    mutating func synchronizeEmbeddedStreet() {
+        guard let road = roads.first else { return }
+        var layout = road.crossSection
+        layout.length = road.length
+        urbanScene.street = layout
     }
 }
 

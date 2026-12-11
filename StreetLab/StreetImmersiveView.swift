@@ -17,11 +17,11 @@ struct StreetImmersiveView: View {
         RealityView { content in
             content.add(
                 runtime.buildScene(
-                    from: sceneStore.proposedScene.urbanSceneProjection
+                    from: sceneStore.proposedScene
                 )
             )
         } update: { _ in
-            runtime.synchronize(with: sceneStore.proposedScene.urbanSceneProjection)
+            runtime.synchronize(with: sceneStore.proposedScene)
             runtime.synchronizePlacementPreview(
                 definition: placementStore.activeDefinition,
                 session: placementStore.session
@@ -60,7 +60,7 @@ struct StreetImmersiveView: View {
 
                             placementStore.updatePreview(
                                 at: tappedPoint,
-                                in: sceneStore.proposedScene.street
+                                in: sceneStore.proposedScene
                             )
 
                             if placementStore.session?.isValid == true {
@@ -103,7 +103,14 @@ struct StreetImmersiveView: View {
                     sceneStore.selectedObjectID = objectID
                 }
         )
-        .onChange(of: sceneStore.selectedObjectID) { _, objectID in
+        .onChange(of: sceneStore.selection) { _, selection in
+            let objectID: UUID?
+            if case .object(let selectedID) = selection {
+                objectID = selectedID
+            } else {
+                objectID = nil
+            }
+
             runtime.updateSelection(to: objectID)
             runtime.updateAxisGizmo(
                 for: objectID,
@@ -111,7 +118,7 @@ struct StreetImmersiveView: View {
                 objectRotation: objectID.flatMap { sceneStore.object(with: $0)?.rotation }
             )
 
-            if objectID != nil {
+            if case .object = selection {
                 openWindow(id: "StreetTools")
             }
         }
@@ -138,7 +145,7 @@ struct StreetImmersiveView: View {
 
                         placementStore.updatePreview(
                             at: draggedPoint,
-                            in: sceneStore.proposedScene.street
+                            in: sceneStore.proposedScene
                         )
                         return
                     }
@@ -306,6 +313,7 @@ private final class SceneRuntime: ObservableObject {
     private var placementPreviewSize: SIMD3<Float>?
     private var loadingImportedModelKeys = Set<String>()
     private var baseSizes: [UUID: SIMD3<Float>] = [:]
+    private var renderedRoads: [RoadSegment] = []
 
     init(assetStore: ImportedAssetStore) {
         self.assetStore = assetStore
@@ -315,16 +323,17 @@ private final class SceneRuntime: ObservableObject {
         root
     }
 
-    func buildScene(from model: UrbanScene) -> Entity {
+    func buildScene(from site: SiteScene) -> Entity {
         if let root {
             return root
         }
 
-        let root = StreetSceneBuilder(registry: registry).makeScene(from: model)
+        let root = StreetSceneBuilder(registry: registry).makeScene(from: site)
 
-        for object in model.objects {
+        for object in site.urbanSceneProjection.objects {
             baseSizes[object.id] = VisualSizingPolicy.baseSize(for: object)
         }
+        renderedRoads = site.roads
 
         // The model remains in real-world metres. This transform is only for the
         // initial simulator presentation so the whole neighbourhood fits in view.
@@ -335,8 +344,17 @@ private final class SceneRuntime: ObservableObject {
         return root
     }
 
-    func synchronize(with model: UrbanScene) {
+    func synchronize(with site: SiteScene) {
+        let model = site.urbanSceneProjection
         let liveObjectIDs = Set(model.objects.map(\.id))
+
+        if renderedRoads != site.roads, let root {
+            StreetSceneBuilder(registry: registry).replaceRoads(
+                in: root,
+                roads: site.roads
+            )
+            renderedRoads = site.roads
+        }
 
         for objectID in Array(registry.entities.keys)
         where !liveObjectIDs.contains(objectID) {

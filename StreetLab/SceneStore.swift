@@ -11,9 +11,21 @@ final class SceneStore: ObservableObject {
     private var activeHistoryTransaction: (label: String, before: SiteScene)?
 
     @Published var proposedScene: SiteScene
-    @Published var selectedObjectID: UUID?
+    @Published var selection: SiteSelection?
     @Published private(set) var canUndo = false
     @Published private(set) var canRedo = false
+
+    /// Compatibility bridge for the existing immersive object-editing code.
+    /// A road selection intentionally appears as no selected object.
+    var selectedObjectID: UUID? {
+        get {
+            guard case .object(let objectID) = selection else { return nil }
+            return objectID
+        }
+        set {
+            selection = newValue.map(SiteSelection.object)
+        }
+    }
 
     init(scene: UrbanScene = .demo) {
         let siteScene = scene.embeddedAsSiteScene()
@@ -30,6 +42,10 @@ final class SceneStore: ObservableObject {
         proposedScene.urbanScene.objects.first { $0.id == id }
     }
 
+    func road(with id: UUID) -> RoadSegment? {
+        proposedScene.roads.first { $0.id == id }
+    }
+
     /// Begins a transaction for a continuous gesture such as dragging.
     /// All intermediate scene updates are collapsed into one history entry.
     func beginHistoryTransaction(_ label: String) {
@@ -41,6 +57,9 @@ final class SceneStore: ObservableObject {
     func endHistoryTransaction() {
         guard let transaction = activeHistoryTransaction else { return }
         activeHistoryTransaction = nil
+
+        guard transaction.before != proposedScene else { return }
+
         recordHistory(
             label: transaction.label,
             before: transaction.before,
@@ -132,8 +151,8 @@ final class SceneStore: ObservableObject {
         siteScene.urbanScene = scene
         proposedScene = siteScene
 
-        if selectedObjectID == id {
-            selectedObjectID = nil
+        if selection == .object(id) {
+            selection = nil
         }
 
         recordHistoryIfNeeded(label: "Delete object", before: before)
@@ -152,9 +171,85 @@ final class SceneStore: ObservableObject {
         return object.id
     }
 
+    @discardableResult
+    func moveRoad(id: UUID, to position: SIMD2<Float>) -> Bool {
+        guard position.x.isFinite, position.y.isFinite else { return false }
+
+        return mutateRoad(id: id, label: "Move road") { road in
+            road.position = position
+        }
+    }
+
+    @discardableResult
+    func resizeRoad(id: UUID, to length: Float) -> Bool {
+        guard length.isFinite, length > 0.1 else { return false }
+
+        return mutateRoad(id: id, label: "Resize road") { road in
+            road.length = length
+        }
+    }
+
+    @discardableResult
+    func updateRoadWidth(
+        id: UUID,
+        side: StreetSectionSide,
+        kind: StreetSectionKind,
+        width: Float,
+        symmetryLocked: Bool = false
+    ) -> Bool {
+        guard width.isFinite, width >= 0 else { return false }
+
+        return mutateRoad(id: id, label: "Edit road cross-section") { road in
+            func setWidth(
+                _ side: StreetSectionSide,
+                on road: inout RoadSegment
+            ) {
+                switch side {
+                case .negativeX:
+                    road.crossSection.negativeX.setWidth(width, for: kind)
+                case .positiveX:
+                    road.crossSection.positiveX.setWidth(width, for: kind)
+                }
+            }
+
+            setWidth(side, on: &road)
+
+            if symmetryLocked {
+                let oppositeSide: StreetSectionSide = side == .negativeX
+                    ? .positiveX
+                    : .negativeX
+                setWidth(oppositeSide, on: &road)
+            }
+        }
+    }
+
     private func recordHistoryIfNeeded(label: String, before: SiteScene) {
         guard activeHistoryTransaction == nil else { return }
         recordHistory(label: label, before: before, after: proposedScene)
+    }
+
+    private func mutateRoad(
+        id: UUID,
+        label: String,
+        _ mutation: (inout RoadSegment) -> Void
+    ) -> Bool {
+        guard let index = proposedScene.roads.firstIndex(where: { $0.id == id }) else {
+            return false
+        }
+
+        let before = proposedScene
+        var siteScene = proposedScene
+        mutation(&siteScene.roads[index])
+
+        guard siteScene.roads != before.roads else { return false }
+
+        siteScene.synchronizeEmbeddedStreet()
+
+        guard siteScene != before else { return false }
+
+        proposedScene = siteScene
+        recordHistoryIfNeeded(label: label, before: before)
+        return true
     }
 
     private func recordHistory(label: String, before: SiteScene, after: SiteScene) {

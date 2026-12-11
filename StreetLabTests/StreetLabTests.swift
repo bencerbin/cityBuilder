@@ -223,6 +223,49 @@ final class RoadPlanGeometryTests: XCTestCase {
         XCTAssertEqual(site.urbanScene, legacyScene)
     }
 
+    func testCanonicalRoadIsTheStreetCompatibilityProjection() {
+        let original = UrbanScene.demo
+        let canonicalRoad = RoadSegment(
+            length: 40,
+            crossSection: StreetLayout(
+                length: 40,
+                negativeX: StreetSideLayout(
+                    vehicleLaneWidth: 2,
+                    bikeLaneWidth: 1,
+                    parkingWidth: 0,
+                    sidewalkWidth: 4
+                ),
+                positiveX: StreetSideLayout(
+                    vehicleLaneWidth: 2,
+                    bikeLaneWidth: 2,
+                    parkingWidth: 1,
+                    sidewalkWidth: 3
+                )
+            )
+        )
+        let site = SiteScene(roads: [canonicalRoad], urbanScene: original)
+
+        XCTAssertEqual(site.street, canonicalRoad.crossSection)
+        XCTAssertEqual(site.urbanSceneProjection.street, canonicalRoad.crossSection)
+        XCTAssertEqual(site.extractingUrbanScene().street, canonicalRoad.crossSection)
+    }
+
+    func testCanonicalRoadLengthOverridesLegacyCrossSectionLength() {
+        let road = RoadSegment(
+            length: 10,
+            crossSection: StreetLayout(
+                length: 28,
+                vehicleLaneWidth: 3.2,
+                parkingWidth: 2.4,
+                bikeLaneWidth: 1.8,
+                sidewalkWidth: 3.0
+            )
+        )
+        let site = SiteScene(roads: [road], urbanScene: .demo)
+
+        XCTAssertEqual(site.street.length, 10)
+    }
+
     func testRoadGeometryCreatesOneStripForEachCrossSectionPart() {
         let road = RoadSegment(crossSection: StreetLayout(
             length: 20,
@@ -687,11 +730,38 @@ final class SitePlanInteractionGeometryTests: XCTestCase {
             site: site,
             canvasSize: CGSize(width: 800, height: 600)
         )
-        let screenPoint = frame.viewport.screenPoint(for: road.position)
+        // The centerline is shared by the two vehicle lanes. Use an interior
+        // point on the positive-X lane so the hit result identifies the
+        // editable cross-section strip rather than only the containing road.
+        let screenPoint = frame.viewport.screenPoint(for: [6, -4])
 
         XCTAssertEqual(
             PlanHitTester.hitTest(screenPoint: screenPoint, in: frame),
-            .road(road.id)
+            .roadStrip(road.id, .positiveX, .vehicleLane)
+        )
+    }
+
+    func testSelectedRoadEndpointProducesResizeHit() {
+        let road = RoadSegment(position: [5, -4], length: 18)
+        let site = SiteScene(
+            roads: [road],
+            urbanScene: UrbanScene(street: UrbanScene.demo.street, objects: [])
+        )
+        let frame = SitePlanFrame(
+            site: site,
+            canvasSize: CGSize(width: 800, height: 600)
+        )
+        let positiveEnd = frame.viewport.screenPoint(
+            for: RoadPlanGeometry.make(from: road).centerline[1]
+        )
+
+        XCTAssertEqual(
+            PlanHitTester.hitTest(
+                screenPoint: positiveEnd,
+                in: frame,
+                selection: .road(road.id)
+            ),
+            .roadEnd(road.id, .positive)
         )
     }
 
@@ -742,6 +812,56 @@ final class SitePlanInteractionGeometryTests: XCTestCase {
     }
 }
 
+final class SiteSelectionTests: XCTestCase {
+    @MainActor
+    func testObjectSelectionRemainsCompatibleWithImmersiveObjectSelection() {
+        let store = SceneStore(scene: UrbanScene.demo)
+        let objectID = store.proposedScene.objects[0].id
+
+        store.selection = .object(objectID)
+
+        XCTAssertEqual(store.selectedObjectID, objectID)
+
+        store.selectedObjectID = nil
+        XCTAssertNil(store.selection)
+    }
+
+    @MainActor
+    func testRoadSelectionDoesNotExposeAnObjectSelection() {
+        let store = SceneStore(scene: UrbanScene.demo)
+        let roadID = store.proposedScene.roads[0].id
+
+        store.selection = .road(roadID)
+
+        XCTAssertEqual(store.selection, .road(roadID))
+        XCTAssertNil(store.selectedObjectID)
+    }
+
+    @MainActor
+    func testRoadStripSelectionPreservesRoadAndCrossSectionIdentity() {
+        let store = SceneStore(scene: UrbanScene.demo)
+        let roadID = store.proposedScene.roads[0].id
+
+        store.selection = .roadStrip(roadID, .positiveX, .bikeLane)
+
+        XCTAssertEqual(
+            store.selection,
+            .roadStrip(roadID, .positiveX, .bikeLane)
+        )
+        XCTAssertNil(store.selectedObjectID)
+    }
+
+    @MainActor
+    func testDeletingSelectedObjectClearsSharedSelection() {
+        let store = SceneStore(scene: UrbanScene.demo)
+        let objectID = store.proposedScene.objects[0].id
+        store.selection = .object(objectID)
+
+        XCTAssertTrue(store.deleteObject(id: objectID))
+        XCTAssertNil(store.selection)
+    }
+}
+
 final class PlacementSolverTests: XCTestCase {
     func testResolvePreservesHeightAndMarksInteriorPointValid() {
         let layout = UrbanScene.demo.street
@@ -767,6 +887,53 @@ final class PlacementSolverTests: XCTestCase {
 
         XCTAssertFalse(resolution.isValid)
         XCTAssertEqual(resolution.position.y, 1, accuracy: 0.0001)
+    }
+
+    func testResolveUsesPositionedAndRotatedRoadCoordinates() {
+        let road = RoadSegment(
+            position: [10, 5],
+            rotation: .pi / 2,
+            length: 28,
+            crossSection: UrbanScene.demo.street
+        )
+
+        let resolution = PlacementSolver.resolve(
+            point: [12, 99, 4],
+            in: road,
+            preservingHeight: 3
+        )
+
+        XCTAssertTrue(resolution.isValid)
+        XCTAssertEqual(resolution.position, [12, 3, 4])
+
+        let outside = PlacementSolver.resolve(
+            point: [32, 99, 4],
+            in: road,
+            preservingHeight: 3
+        )
+        XCTAssertFalse(outside.isValid)
+    }
+
+    func testResolveUsesRoadLengthInsteadOfStaleCrossSectionLength() {
+        let road = RoadSegment(
+            position: .zero,
+            length: 4,
+            crossSection: StreetLayout(
+                length: 28,
+                vehicleLaneWidth: 3.2,
+                parkingWidth: 2.4,
+                bikeLaneWidth: 1.8,
+                sidewalkWidth: 3.0
+            )
+        )
+
+        let resolution = PlacementSolver.resolve(
+            point: [0, 99, 3],
+            in: road,
+            preservingHeight: 3
+        )
+
+        XCTAssertFalse(resolution.isValid)
     }
 }
 
@@ -1214,6 +1381,147 @@ final class SceneStoreTests: XCTestCase {
         XCTAssertFalse(store.deleteObject(id: UUID()))
         XCTAssertEqual(store.proposedScene.objects.count, originalScene.objects.count)
     }
+
+    func testMovingRoadChangesProposedSceneOnly() {
+        let store = SceneStore(scene: UrbanScene.demo)
+        let road = store.proposedScene.roads[0]
+        let newPosition: SIMD2<Float> = [12, -5]
+
+        XCTAssertTrue(store.moveRoad(id: road.id, to: newPosition))
+
+        XCTAssertEqual(store.road(with: road.id)?.position, newPosition)
+        XCTAssertEqual(store.originalScene.roads[0].position, road.position)
+    }
+
+    func testResizingRoadUpdatesCanonicalRoadLength() {
+        let store = SceneStore(scene: UrbanScene.demo)
+        let road = store.proposedScene.roads[0]
+
+        XCTAssertTrue(store.resizeRoad(id: road.id, to: 42))
+        XCTAssertEqual(store.road(with: road.id)?.length, 42)
+    }
+
+    func testUpdatingRoadWidthUpdatesCanonicalCrossSection() {
+        let store = SceneStore(scene: UrbanScene.demo)
+        let road = store.proposedScene.roads[0]
+        let before = RoadPlanGeometry.make(from: road)
+
+        XCTAssertTrue(
+            store.updateRoadWidth(
+                id: road.id,
+                side: .positiveX,
+                kind: .bikeLane,
+                width: 2.5
+            )
+        )
+
+        XCTAssertEqual(
+            store.road(with: road.id)?.crossSection.positiveX.bikeLaneWidth,
+            2.5
+        )
+        XCTAssertEqual(
+            store.proposedScene.urbanScene.street,
+            store.proposedScene.street
+        )
+
+        let after = RoadPlanGeometry.make(from: store.road(with: road.id)!)
+        XCTAssertNotEqual(after.outerPolygon, before.outerPolygon)
+    }
+
+    func testUnlockedRoadWidthEditChangesOnlyRequestedSide() {
+        let store = SceneStore(scene: UrbanScene.demo)
+        let road = store.proposedScene.roads[0]
+        let originalNegative = road.crossSection.negativeX.bikeLaneWidth
+
+        XCTAssertTrue(
+            store.updateRoadWidth(
+                id: road.id,
+                side: .positiveX,
+                kind: .bikeLane,
+                width: 2.5
+            )
+        )
+
+        XCTAssertEqual(
+            store.road(with: road.id)?.crossSection.negativeX.bikeLaneWidth,
+            originalNegative
+        )
+        XCTAssertEqual(
+            store.road(with: road.id)?.crossSection.positiveX.bikeLaneWidth,
+            2.5
+        )
+    }
+
+    func testSymmetryLockMirrorsRoadWidthToBothSides() {
+        let store = SceneStore(scene: UrbanScene.demo)
+        let road = store.proposedScene.roads[0]
+
+        XCTAssertTrue(
+            store.updateRoadWidth(
+                id: road.id,
+                side: .negativeX,
+                kind: .parking,
+                width: 1.25,
+                symmetryLocked: true
+            )
+        )
+
+        XCTAssertEqual(
+            store.road(with: road.id)?.crossSection.negativeX.parkingWidth,
+            1.25
+        )
+        XCTAssertEqual(
+            store.road(with: road.id)?.crossSection.positiveX.parkingWidth,
+            1.25
+        )
+    }
+
+    func testSymmetricRoadEditRemainsOneUndoStep() {
+        let store = SceneStore(scene: UrbanScene.demo)
+        let road = store.proposedScene.roads[0]
+        let original = road.crossSection
+
+        store.beginHistoryTransaction("Edit symmetric road cross-section")
+        XCTAssertTrue(
+            store.updateRoadWidth(
+                id: road.id,
+                side: .positiveX,
+                kind: .sidewalk,
+                width: 4,
+                symmetryLocked: true
+            )
+        )
+        XCTAssertTrue(
+            store.updateRoadWidth(
+                id: road.id,
+                side: .positiveX,
+                kind: .sidewalk,
+                width: 5,
+                symmetryLocked: true
+            )
+        )
+        store.endHistoryTransaction()
+
+        XCTAssertTrue(store.undo())
+        XCTAssertEqual(store.road(with: road.id)?.crossSection, original)
+        XCTAssertFalse(store.canUndo)
+    }
+
+    func testContinuousRoadEditTransactionCreatesOneUndoStep() {
+        let store = SceneStore(scene: UrbanScene.demo)
+        let road = store.proposedScene.roads[0]
+        let originalLength = road.length
+
+        store.beginHistoryTransaction("Resize road")
+        XCTAssertTrue(store.resizeRoad(id: road.id, to: 32))
+        XCTAssertTrue(store.resizeRoad(id: road.id, to: 40))
+        store.endHistoryTransaction()
+
+        XCTAssertEqual(store.road(with: road.id)?.length, 40)
+        XCTAssertTrue(store.undo())
+        XCTAssertEqual(store.road(with: road.id)?.length, originalLength)
+        XCTAssertFalse(store.canUndo)
+    }
 }
 
 final class AssetCatalogTests: XCTestCase {
@@ -1294,6 +1602,51 @@ final class StreetSceneBuilderTests: XCTestCase {
         let entity = StreetSceneBuilder(registry: registry).add(object, to: root)
 
         XCTAssertNotNil(entity.findEntity(named: "ApartmentBlockMass"))
+    }
+
+    func testCanonicalRoadRendersWithItsPlanTransform() {
+        let road = RoadSegment(
+            position: [4, 6],
+            rotation: .pi / 2,
+            length: 30,
+            elevation: 0.4
+        )
+        let site = SiteScene(
+            roads: [road],
+            urbanScene: UrbanScene(street: UrbanScene.demo.street, objects: [])
+        )
+        let root = StreetSceneBuilder().makeScene(from: site)
+
+        guard let roadEntity = root.findEntity(named: "Road-\(road.id.uuidString)") else {
+            XCTFail("Canonical road was not rendered")
+            return
+        }
+
+        XCTAssertEqual(roadEntity.position, [4, 0.4, 6])
+        XCTAssertEqual(roadEntity.children.count, road.crossSection.segments.count)
+    }
+
+    func testReplacingCanonicalRoadsLeavesObjectEntitiesUntouched() {
+        let object = UrbanScene.demo.objects[0]
+        let originalRoad = RoadSegment(id: UUID(), length: 28)
+        let site = SiteScene(
+            roads: [originalRoad],
+            urbanScene: UrbanScene(street: UrbanScene.demo.street, objects: [object])
+        )
+        let builder = StreetSceneBuilder()
+        let root = builder.makeScene(from: site)
+        let updatedRoad = RoadSegment(
+            id: originalRoad.id,
+            position: [2, 3],
+            length: 42,
+            crossSection: originalRoad.crossSection
+        )
+
+        builder.replaceRoads(in: root, roads: [updatedRoad])
+
+        XCTAssertNil(root.findEntity(named: "Road-\(originalRoad.id.uuidString)"))
+        XCTAssertNotNil(root.findEntity(named: "Road-\(updatedRoad.id.uuidString)"))
+        XCTAssertNotNil(root.findEntity(named: "\(object.kind.rawValue)-\(object.id.uuidString)"))
     }
 }
 
@@ -1475,6 +1828,27 @@ final class PlacementStoreTests: XCTestCase {
         XCTAssertTrue(placementStore.session?.isValid == true)
         XCTAssertEqual(sceneStore.proposedScene.objects.count, originalCount)
         XCTAssertEqual(placementStore.state, .placing)
+    }
+
+    func testPreviewUsesCanonicalRoadTransform() {
+        let road = RoadSegment(
+            position: [10, 5],
+            rotation: .pi / 2,
+            length: 28,
+            crossSection: UrbanScene.demo.street
+        )
+        let site = SiteScene(
+            roads: [road],
+            urbanScene: UrbanScene(street: UrbanScene.demo.street, objects: [])
+        )
+        let sceneStore = SceneStore(siteScene: site)
+        let placementStore = PlacementStore(sceneStore: sceneStore)
+
+        placementStore.beginPlacement(for: "building.warm")
+        placementStore.updatePreview(at: [12, 99, 4], in: sceneStore.proposedScene)
+
+        XCTAssertTrue(placementStore.session?.isValid == true)
+        XCTAssertEqual(placementStore.session?.position, [12, 3, 4])
     }
 
     func testInvalidPreviewCannotCommit() {
