@@ -6,6 +6,7 @@ import SwiftUI
 /// only the canonical SiteScene through SceneStore.
 struct SitePlanView: View {
     @ObservedObject var sceneStore: SceneStore
+    @EnvironmentObject private var presentationStore: SitePresentationStore
     @State private var dragSession: SitePlanDragSession?
 
     var body: some View {
@@ -15,7 +16,8 @@ struct SitePlanView: View {
                     Canvas { context, size in
                         let frame = SitePlanFrame(
                             site: sceneStore.proposedScene,
-                            canvasSize: size
+                            canvasSize: size,
+                            scaleMultiplier: presentationStore.state.viewportScaleMultiplier
                         )
                         SitePlanRenderer.draw(
                             frame,
@@ -29,7 +31,8 @@ struct SitePlanView: View {
                             .onChanged { value in
                                 let frame = SitePlanFrame(
                                     site: sceneStore.proposedScene,
-                                    canvasSize: geometry.size
+                                    canvasSize: geometry.size,
+                                    scaleMultiplier: presentationStore.state.viewportScaleMultiplier
                                 )
 
                                 if dragSession == nil {
@@ -69,6 +72,10 @@ struct SitePlanView: View {
                         "\(sceneStore.proposedScene.roads.count) roads",
                         systemImage: "road.lanes"
                     )
+                    Text(
+                        "Viewport ×\(presentationStore.state.viewportScaleMultiplier, specifier: "%.2f")"
+                    )
+                    .monospacedDigit()
                     Spacer()
                     Text("Plan view")
                         .foregroundStyle(.secondary)

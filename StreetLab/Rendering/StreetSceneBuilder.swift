@@ -19,9 +19,9 @@ struct StreetSceneBuilder {
         let root = Entity()
         root.name = "StreetLabScene"
 
+        addGround(to: root, site: site)
         addRoads(to: root, roads: site.roads)
         site.urbanSceneProjection.objects.forEach { add($0, to: root) }
-        addSelectionSurface(to: root)
 
         // Keep the scene close to eye level in the simulator while retaining metre units.
         root.position = [0, -0.02, 0]
@@ -79,18 +79,61 @@ struct StreetSceneBuilder {
         return preview
     }
 
-    private func addSelectionSurface(to root: Entity) {
-        let surface = Entity()
-        surface.name = "SelectionSurface"
-        surface.position = [0, -0.25, 0]
-        surface.components.set(BackgroundSurfaceComponent())
-        surface.components.set(InputTargetComponent())
-        surface.components.set(
+    private func addGround(to root: Entity, site: SiteScene) {
+        let bounds = groundBounds(for: site.boundary.points)
+        let ground = Entity()
+        ground.name = "Ground"
+        ground.position = [
+            (bounds.minX + bounds.maxX) / 2,
+            -0.25,
+            (bounds.minZ + bounds.maxZ) / 2
+        ]
+        ground.components.set(BackgroundSurfaceComponent())
+        ground.components.set(InputTargetComponent())
+        ground.components.set(
             CollisionComponent(
-                shapes: [.generateBox(size: [100, 0.1, 100])]
+                shapes: [.generateBox(size: [
+                    bounds.maxX - bounds.minX,
+                    0.1,
+                    bounds.maxZ - bounds.minZ
+                ])]
             )
         )
-        root.addChild(surface)
+
+        let model = ModelEntity(
+            mesh: .generateBox(size: [
+                bounds.maxX - bounds.minX,
+                0.1,
+                bounds.maxZ - bounds.minZ
+            ]),
+            materials: [
+                SimpleMaterial(
+                    color: .init(red: 0.18, green: 0.20, blue: 0.19, alpha: 1),
+                    isMetallic: false
+                )
+            ]
+        )
+        model.name = "GroundSurface"
+        ground.addChild(model)
+        root.addChild(ground)
+    }
+
+    private func groundBounds(
+        for points: [SIMD2<Float>]
+    ) -> (minX: Float, maxX: Float, minZ: Float, maxZ: Float) {
+        let finitePoints = points.filter { $0.x.isFinite && $0.y.isFinite }
+        guard
+            let minX = finitePoints.map(\.x).min(),
+            let maxX = finitePoints.map(\.x).max(),
+            let minZ = finitePoints.map(\.y).min(),
+            let maxZ = finitePoints.map(\.y).max(),
+            maxX > minX,
+            maxZ > minZ
+        else {
+            return (-20, 20, -20, 20)
+        }
+
+        return (minX, maxX, minZ, maxZ)
     }
 
     private func addRoads(to root: Entity, roads: [RoadSegment]) {

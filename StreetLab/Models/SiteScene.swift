@@ -152,6 +152,12 @@ extension UrbanScene {
         return SiteScene(
             id: id,
             name: name,
+            boundary: PlanPolygon(points: [
+                [-18, -18],
+                [18, -18],
+                [18, 18],
+                [-18, 18]
+            ]),
             roads: [road],
             urbanScene: self
         )

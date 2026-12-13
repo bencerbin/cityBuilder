@@ -4,6 +4,7 @@ import SwiftUI
 struct StreetImmersiveView: View {
     @ObservedObject var sceneStore: SceneStore
     @EnvironmentObject private var placementStore: PlacementStore
+    @EnvironmentObject private var presentationStore: SitePresentationStore
     @Environment(\.openWindow) private var openWindow
     @StateObject private var runtime: SceneRuntime
     @State private var manipulationSession: ManipulationSession?
@@ -22,6 +23,9 @@ struct StreetImmersiveView: View {
             )
         } update: { _ in
             runtime.synchronize(with: sceneStore.proposedScene)
+            runtime.updatePresentationScale(
+                presentationStore.state.viewportScaleMultiplier
+            )
             runtime.synchronizePlacementPreview(
                 definition: placementStore.activeDefinition,
                 session: placementStore.session
@@ -342,6 +346,15 @@ private final class SceneRuntime: ObservableObject {
 
         self.root = root
         return root
+    }
+
+    func updatePresentationScale(_ multiplier: Float) {
+        guard let root, multiplier.isFinite else { return }
+        let clampedMultiplier = min(
+            max(multiplier, SitePresentationState.minimumViewportScale),
+            SitePresentationState.maximumViewportScale
+        )
+        root.scale = SIMD3(repeating: 0.10 * clampedMultiplier)
     }
 
     func synchronize(with site: SiteScene) {

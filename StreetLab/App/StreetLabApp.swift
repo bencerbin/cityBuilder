@@ -5,6 +5,7 @@ struct StreetLabApp: App {
     @State private var immersionStyle: ImmersionStyle = .mixed
     @StateObject private var sceneStore: SceneStore
     @StateObject private var placementStore: PlacementStore
+    @StateObject private var presentationStore: SitePresentationStore
     private let importedAssetStore: ImportedAssetStore
 
     init() {
@@ -17,6 +18,9 @@ struct StreetLabApp: App {
                 assetStore: importedAssetStore
             )
         )
+        _presentationStore = StateObject(
+            wrappedValue: SitePresentationStore()
+        )
         self.importedAssetStore = importedAssetStore
     }
 
@@ -24,6 +28,7 @@ struct StreetLabApp: App {
         WindowGroup {
             ContentView()
                 .environmentObject(placementStore)
+                .environmentObject(presentationStore)
         }
 
         WindowGroup("Asset Catalogue", id: "AssetCatalog") {
@@ -39,6 +44,7 @@ struct StreetLabApp: App {
 
         WindowGroup("Site Plan", id: "SitePlan") {
             SitePlanView(sceneStore: sceneStore)
+                .environmentObject(presentationStore)
         }
         .windowStyle(.plain)
         .windowResizability(.contentSize)
@@ -49,6 +55,7 @@ struct StreetLabApp: App {
                 assetStore: importedAssetStore
             )
                 .environmentObject(placementStore)
+                .environmentObject(presentationStore)
         }
         .immersionStyle(selection: $immersionStyle, in: .mixed)
     }

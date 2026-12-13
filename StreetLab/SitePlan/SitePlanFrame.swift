@@ -11,26 +11,30 @@ struct SitePlanFrame: Equatable {
     init(
         site: SiteScene,
         canvasSize: CGSize,
-        padding: CGFloat = 24
+        padding: CGFloat = 24,
+        scaleMultiplier: Float = SitePresentationState.defaultViewportScale
     ) {
         let projection = SitePlanProjection.make(from: site)
         self.init(
             projection: projection,
             canvasSize: canvasSize,
-            padding: padding
+            padding: padding,
+            scaleMultiplier: scaleMultiplier
         )
     }
 
     init(
         projection: SitePlanProjection,
         canvasSize: CGSize,
-        padding: CGFloat = 24
+        padding: CGFloat = 24,
+        scaleMultiplier: Float = SitePresentationState.defaultViewportScale
     ) {
         self.projection = projection
         self.viewport = PlanViewport(
             bounds: projection.bounds,
             canvasSize: canvasSize,
-            padding: padding
+            padding: padding,
+            scaleMultiplier: scaleMultiplier
         )
     }
 }

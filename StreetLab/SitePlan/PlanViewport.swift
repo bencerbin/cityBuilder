@@ -44,15 +44,21 @@ struct PlanViewport: Equatable {
     let bounds: PlanBounds
     let canvasSize: CGSize
     let padding: CGFloat
+    let scaleMultiplier: Float
 
     init(
         bounds: PlanBounds = .defaultBounds,
         canvasSize: CGSize,
-        padding: CGFloat = 24
+        padding: CGFloat = 24,
+        scaleMultiplier: Float = SitePresentationState.defaultViewportScale
     ) {
         self.bounds = bounds
         self.canvasSize = canvasSize
         self.padding = max(0, padding)
+        self.scaleMultiplier = max(
+            scaleMultiplier.isFinite ? scaleMultiplier : SitePresentationState.defaultViewportScale,
+            0.001
+        )
     }
 
     func screenPoint(for worldPoint: SIMD2<Float>) -> CGPoint {
@@ -76,10 +82,11 @@ struct PlanViewport: Equatable {
         let safeDepth = max(CGFloat(bounds.depth), 0.001)
         let availableWidth = max(canvasSize.width - padding * 2, 0.001)
         let availableHeight = max(canvasSize.height - padding * 2, 0.001)
-        let scale = min(
+        let baseScale = min(
             availableWidth / safeWidth,
             availableHeight / safeDepth
         )
+        let scale = baseScale * CGFloat(scaleMultiplier)
 
         let renderedSize = CGSize(
             width: safeWidth * scale,

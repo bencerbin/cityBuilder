@@ -426,6 +426,61 @@ final class PlanViewportTests: XCTestCase {
         XCTAssertTrue(worldPoint.x.isFinite)
         XCTAssertTrue(worldPoint.y.isFinite)
     }
+
+    func testViewportScaleMultiplierPreservesWorldScreenWorldRoundTrip() {
+        let viewport = PlanViewport(
+            bounds: bounds,
+            canvasSize: CGSize(width: 800, height: 600),
+            padding: 20,
+            scaleMultiplier: 2
+        )
+        let worldPoint: SIMD2<Float> = [2.5, -7]
+
+        let roundTrip = viewport.worldPoint(
+            from: viewport.screenPoint(for: worldPoint)
+        )
+
+        XCTAssertEqual(roundTrip.x, worldPoint.x, accuracy: 0.0001)
+        XCTAssertEqual(roundTrip.y, worldPoint.y, accuracy: 0.0001)
+        XCTAssertEqual(viewport.scaleMultiplier, 2)
+    }
+}
+
+@MainActor
+final class SitePresentationStateTests: XCTestCase {
+    func testPresentationStateDefaultsToNeutralScale() {
+        let store = SitePresentationStore()
+
+        XCTAssertEqual(
+            store.state.viewportScaleMultiplier,
+            SitePresentationState.defaultViewportScale
+        )
+    }
+
+    func testPresentationScaleIsClampedWithoutChangingSceneGeometry() {
+        let store = SitePresentationStore()
+        let sceneStore = SceneStore()
+        let originalScene = sceneStore.proposedScene
+
+        store.setViewportScaleMultiplier(99)
+
+        XCTAssertEqual(
+            store.state.viewportScaleMultiplier,
+            SitePresentationState.maximumViewportScale
+        )
+        XCTAssertEqual(sceneStore.proposedScene, originalScene)
+    }
+
+    func testNonFinitePresentationScaleIsIgnored() {
+        let store = SitePresentationStore()
+
+        store.setViewportScaleMultiplier(.infinity)
+
+        XCTAssertEqual(
+            store.state.viewportScaleMultiplier,
+            SitePresentationState.defaultViewportScale
+        )
+    }
 }
 
 final class ObjectPlanGeometryTests: XCTestCase {
@@ -1602,6 +1657,22 @@ final class StreetSceneBuilderTests: XCTestCase {
         let entity = StreetSceneBuilder(registry: registry).add(object, to: root)
 
         XCTAssertNotNil(entity.findEntity(named: "ApartmentBlockMass"))
+    }
+
+    func testSceneIncludesVisibleGroundWithBackgroundInteraction() {
+        let root = StreetSceneBuilder().makeScene(
+            from: UrbanScene.demo.embeddedAsSiteScene()
+        )
+
+        guard let ground = root.findEntity(named: "Ground") else {
+            XCTFail("Expected a canonical ground entity")
+            return
+        }
+
+        XCTAssertNotNil(ground.components[BackgroundSurfaceComponent.self])
+        XCTAssertNotNil(ground.components[InputTargetComponent.self])
+        XCTAssertNotNil(ground.components[CollisionComponent.self])
+        XCTAssertNotNil(ground.findEntity(named: "GroundSurface"))
     }
 
     func testCanonicalRoadRendersWithItsPlanTransform() {
