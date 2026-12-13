@@ -52,9 +52,10 @@ Each phase should build against `xrsimulator` before the next one begins.
 ### Viewport-resizing implementation roadmap
 
 1. Add the minimap overview and current-viewport rectangle.
-2. Add a minimap resize/zoom handle backed by the pure viewport-scale state.
+2. Add a minimap resize/zoom handle backed by `SiteResizeSolver` and the pure viewport-scale state.
 3. Add plan-camera center and zoom state so the main plan can pan and zoom independently from content geometry.
-4. Add interaction tests proving that viewport changes update both presentations without changing `SiteScene`, object dimensions, or undo history.
+4. Wire the minimap gesture to `SitePresentationStore`, then apply the multiplier to both `PlanViewport` and the immersive root presentation transform.
+5. Add interaction tests proving that viewport changes update both presentations without changing `SiteScene`, object dimensions, or undo history.
 
 ## Post-MVP TODO
 

@@ -483,6 +483,75 @@ final class SitePresentationStateTests: XCTestCase {
     }
 }
 
+final class SiteResizeSolverTests: XCTestCase {
+    func testDiagonalDragProducesUniformScaleRatio() {
+        let result = SiteResizeSolver.resolve(
+            anchor: [0, 0],
+            initialHandle: [2, 2],
+            currentHandle: [4, 4]
+        )
+
+        XCTAssertEqual(result.scaleMultiplier, 2, accuracy: 0.0001)
+    }
+
+    func testInitialScaleParticipatesInTheResizeRatio() {
+        let result = SiteResizeSolver.resolve(
+            anchor: [1, 1],
+            initialHandle: [3, 1],
+            currentHandle: [5, 1],
+            initialScale: 2
+        )
+
+        XCTAssertEqual(result.scaleMultiplier, 4, accuracy: 0.0001)
+    }
+
+    func testScaleIsClampedToConfiguredRange() {
+        let minimum = SiteResizeSolver.resolve(
+            anchor: .zero,
+            initialHandle: [4, 0],
+            currentHandle: [0.1, 0],
+            minimumScale: 0.5,
+            maximumScale: 3
+        )
+        let maximum = SiteResizeSolver.resolve(
+            anchor: .zero,
+            initialHandle: [1, 0],
+            currentHandle: [10, 0],
+            minimumScale: 0.5,
+            maximumScale: 3
+        )
+
+        XCTAssertEqual(minimum.scaleMultiplier, 0.5, accuracy: 0.0001)
+        XCTAssertEqual(maximum.scaleMultiplier, 3, accuracy: 0.0001)
+    }
+
+    func testDegenerateInitialDiagonalReturnsFiniteInitialScale() {
+        let result = SiteResizeSolver.resolve(
+            anchor: [2, 3],
+            initialHandle: [2, 3],
+            currentHandle: [100, 100],
+            initialScale: 1.5
+        )
+
+        XCTAssertEqual(result.scaleMultiplier, 1.5, accuracy: 0.0001)
+        XCTAssertTrue(result.scaleMultiplier.isFinite)
+    }
+
+    func testScaledPointKeepsAnchorFixed() {
+        let anchor: SIMD2<Float> = [5, -2]
+        let point: SIMD2<Float> = [9, 4]
+
+        XCTAssertEqual(
+            SiteResizeSolver.scaledPoint(anchor, around: anchor, by: 3),
+            anchor
+        )
+        XCTAssertEqual(
+            SiteResizeSolver.scaledPoint(point, around: anchor, by: 2),
+            [13, 10]
+        )
+    }
+}
+
 final class ObjectPlanGeometryTests: XCTestCase {
     func testProjectionPreservesCanonicalIdentityAndMetadata() {
         let objectID = UUID()
