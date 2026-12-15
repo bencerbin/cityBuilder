@@ -184,6 +184,180 @@ final class SiteSceneCompatibilityTests: XCTestCase {
     }
 }
 
+final class SiteBoundaryTests: XCTestCase {
+    func testLegacySceneConversionCapturesRectangularContentBoundsAndMargin() {
+        let street = StreetLayout(
+            length: 10,
+            vehicleLaneWidth: 1,
+            parkingWidth: 1,
+            bikeLaneWidth: 1,
+            sidewalkWidth: 1
+        )
+        let scene = UrbanScene(
+            street: street,
+            objects: [
+                UrbanObject(
+                    kind: .building,
+                    position: [2, 0, 3],
+                    size: [4, 2, 6],
+                    color: .warmBuilding
+                )
+            ]
+        )
+
+        let site = scene.embeddedAsSiteScene(boundaryMargin: 5)
+
+        XCTAssertEqual(
+            site.boundary.contentBounds,
+            SiteBounds(minX: -2, maxX: 4, minZ: -5, maxZ: 6)
+        )
+        XCTAssertEqual(site.boundary.margin, 5)
+        XCTAssertEqual(
+            site.boundary.bounds,
+            SiteBounds(minX: -7, maxX: 9, minZ: -10, maxZ: 11)
+        )
+        XCTAssertEqual(site.boundary.points.count, 4)
+    }
+
+    func testBoundaryIsCapturedOnceAndDoesNotAutoGrowAfterObjectEdits() {
+        let site = UrbanScene.demo.embeddedAsSiteScene(boundaryMargin: 4)
+        let initialBoundary = site.boundary
+        var editedSite = site
+
+        editedSite.objects.append(
+            UrbanObject(
+                kind: .building,
+                position: [500, 0, 500],
+                size: [20, 20, 20],
+                color: .coolBuilding
+            )
+        )
+
+        XCTAssertEqual(editedSite.boundary, initialBoundary)
+    }
+
+    func testBoundaryRoundTripsThroughCodableStorage() throws {
+        let site = UrbanScene.demo.embeddedAsSiteScene(boundaryMargin: 7.5)
+
+        let data = try JSONEncoder().encode(site)
+        let decoded = try JSONDecoder().decode(SiteScene.self, from: data)
+
+        XCTAssertEqual(decoded.boundary, site.boundary)
+    }
+
+    func testLegacyPolygonStorageDecodesIntoSiteBoundary() throws {
+        let legacyPolygon = PlanPolygon(
+            points: [[-4, -2], [6, -2], [6, 8], [-4, 8]]
+        )
+        let data = try JSONEncoder().encode(legacyPolygon)
+        let decoded = try JSONDecoder().decode(SiteBoundary.self, from: data)
+
+        XCTAssertEqual(
+            decoded.contentBounds,
+            SiteBounds(minX: -4, maxX: 6, minZ: -2, maxZ: 8)
+        )
+        XCTAssertEqual(decoded.margin, 0)
+    }
+}
+
+@MainActor
+final class SitePresentationStoreTests: XCTestCase {
+    func testViewingScaleLabelsAndControlBoundaries() {
+        XCTAssertEqual(SiteViewingScale.half.label, "0.5x")
+        XCTAssertEqual(SiteViewingScale.standard.label, "1.0x")
+        XCTAssertEqual(SiteViewingScale.double.label, "2.0x")
+
+        XCTAssertFalse(SiteViewingScale.half.canDecrease)
+        XCTAssertTrue(SiteViewingScale.half.canIncrease)
+        XCTAssertTrue(SiteViewingScale.standard.canDecrease)
+        XCTAssertTrue(SiteViewingScale.standard.canIncrease)
+        XCTAssertTrue(SiteViewingScale.double.canDecrease)
+        XCTAssertFalse(SiteViewingScale.double.canIncrease)
+    }
+
+    func testViewingScaleUsesDiscreteHalfStandardAndDoubleSteps() {
+        let store = SitePresentationStore()
+
+        XCTAssertEqual(store.viewingScale, .standard)
+        store.decreaseScale()
+        XCTAssertEqual(store.viewingScale, .half)
+        store.increaseScale()
+        XCTAssertEqual(store.viewingScale, .standard)
+        store.increaseScale()
+        XCTAssertEqual(store.viewingScale, .double)
+        store.increaseScale()
+        XCTAssertEqual(store.viewingScale, .double)
+    }
+
+    func testViewingScaleIsPresentationOnly() {
+        let sceneStore = SceneStore()
+        let originalScene = sceneStore.proposedScene
+        let presentationStore = SitePresentationStore()
+
+        presentationStore.setViewingScale(.double)
+
+        XCTAssertEqual(presentationStore.viewingScale.rawValue, 2)
+        XCTAssertEqual(sceneStore.proposedScene, originalScene)
+        XCTAssertFalse(sceneStore.canUndo)
+    }
+}
+
+final class SitePresentationScaleSolverTests: XCTestCase {
+    func testSolverMapsDiscreteViewingScaleToRealityKitRootScale() {
+        XCTAssertEqual(
+            SitePresentationScaleSolver.rootScale(for: .half),
+            SIMD3<Float>(repeating: 0.05)
+        )
+        XCTAssertEqual(
+            SitePresentationScaleSolver.rootScale(for: .standard),
+            SIMD3<Float>(repeating: 0.10)
+        )
+        XCTAssertEqual(
+            SitePresentationScaleSolver.rootScale(for: .double),
+            SIMD3<Float>(repeating: 0.20)
+        )
+    }
+}
+
+@MainActor
+final class SceneRuntimePresentationIntegrationTests: XCTestCase {
+    func testViewingScaleChangesOnlyRealityKitRootPresentationTransform() {
+        let site = UrbanScene.demo.embeddedAsSiteScene()
+        let runtime = SceneRuntime(assetStore: ImportedAssetStore())
+        let root = runtime.buildScene(from: site)
+        let child = Entity()
+        child.position = [1, 2, 3]
+        child.scale = [2, 3, 4]
+        root.addChild(child)
+        let originalRootPosition = root.position
+        let originalChildPosition = child.position
+        let originalChildScale = child.scale
+
+        runtime.updatePresentationScale(.double)
+
+        XCTAssertEqual(
+            root.scale,
+            SitePresentationScaleSolver.rootScale(for: .double)
+        )
+        XCTAssertEqual(root.position, originalRootPosition)
+        XCTAssertEqual(child.position, originalChildPosition)
+        XCTAssertEqual(child.scale, originalChildScale)
+        XCTAssertEqual(site.extractingUrbanScene(), UrbanScene.demo)
+    }
+
+    func testChangingPresentationScaleDoesNotCreateSceneHistory() {
+        let sceneStore = SceneStore()
+        let runtime = SceneRuntime(assetStore: ImportedAssetStore())
+        _ = runtime.buildScene(from: sceneStore.proposedScene)
+        let originalScene = sceneStore.proposedScene
+
+        runtime.updatePresentationScale(.half)
+
+        XCTAssertEqual(sceneStore.proposedScene, originalScene)
+        XCTAssertFalse(sceneStore.canUndo)
+    }
+}
+
 final class SiteSceneHistoryTests: XCTestCase {
     func testHistoryCapStoresAndReturnsSiteSceneValues() {
         let history = SceneHistory(maximumDepth: 2)
@@ -204,6 +378,134 @@ final class SiteSceneHistoryTests: XCTestCase {
         XCTAssertEqual(history.undo()?.name, "Second")
         XCTAssertNil(history.undo())
         XCTAssertEqual(history.redo()?.name, "Third")
+    }
+}
+
+final class SiteBoundaryResizeSolverTests: XCTestCase {
+    private let boundary = SiteBoundary(
+        contentBounds: SiteBounds(minX: 0, maxX: 10, minZ: 0, maxZ: 20),
+        margin: 1
+    )
+
+    func testRightHandleChangesOnlyTheRightEdgeAndPreservesMargin() {
+        let result = SiteBoundaryResizeSolver.resolve(
+            boundary: boundary,
+            handle: .right,
+            currentPoint: [15, 10]
+        )
+
+        XCTAssertEqual(result.margin, 1)
+        XCTAssertEqual(
+            result.bounds,
+            SiteBounds(minX: -1, maxX: 15, minZ: -1, maxZ: 21)
+        )
+    }
+
+    func testCornerResizeChangesTwoEdges() {
+        let result = SiteBoundaryResizeSolver.resolve(
+            boundary: boundary,
+            handle: .topLeft,
+            currentPoint: [-4, 25]
+        )
+
+        XCTAssertEqual(
+            result.bounds,
+            SiteBounds(minX: -4, maxX: 11, minZ: -1, maxZ: 25)
+        )
+    }
+
+    func testResizeClampsToMinimumContentSize() {
+        let result = SiteBoundaryResizeSolver.resolve(
+            boundary: boundary,
+            handle: .right,
+            currentPoint: [-100, 10]
+        )
+
+        XCTAssertEqual(result.contentBounds.width, 1, accuracy: 0.0001)
+        XCTAssertEqual(result.bounds.width, 3, accuracy: 0.0001)
+    }
+
+    func testHandleHitTestingUsesPlanViewportCoordinates() {
+        let viewport = PlanViewport(
+            bounds: PlanBounds(minX: -1, maxX: 11, minZ: -1, maxZ: 21),
+            canvasSize: CGSize(width: 240, height: 240),
+            padding: 0
+        )
+        let screenPoint = viewport.screenPoint(
+            for: SiteBoundaryHandle.topRight.worldPoint(in: boundary.bounds)
+        )
+
+        XCTAssertEqual(
+            SiteBoundaryResizeSolver.hitTest(
+                screenPoint: screenPoint,
+                boundary: boundary,
+                viewport: viewport
+            ),
+            .topRight
+        )
+    }
+}
+
+@MainActor
+final class BasePlateIntegrationTests: XCTestCase {
+    func testSceneBuilderCreatesPlateFromCanonicalBoundary() {
+        let boundary = SiteBoundary(
+            contentBounds: SiteBounds(minX: -10, maxX: 30, minZ: -5, maxZ: 15),
+            margin: 2
+        )
+        let site = SiteScene(boundary: boundary, roads: [], urbanScene: UrbanScene(
+            street: UrbanScene.demo.street,
+            objects: []
+        ))
+
+        let root = StreetSceneBuilder().makeScene(from: site)
+        let surface = root
+            .findEntity(named: "BasePlate")?
+            .findEntity(named: "BasePlateSurface")
+
+        guard let surface else {
+            XCTFail("Expected a generated base plate surface")
+            return
+        }
+
+        XCTAssertEqual(surface.position.x, 10, accuracy: 0.0001)
+        XCTAssertEqual(surface.position.z, 5, accuracy: 0.0001)
+    }
+
+    func testReplacingBoundaryRebuildsPlateWithoutChangingSceneObjects() {
+        let initialBoundary = SiteBoundary(
+            contentBounds: SiteBounds(minX: 0, maxX: 10, minZ: 0, maxZ: 10),
+            margin: 1
+        )
+        let updatedBoundary = SiteBoundary(
+            contentBounds: SiteBounds(minX: -10, maxX: 30, minZ: -20, maxZ: 20),
+            margin: 2
+        )
+        let object = UrbanScene.demo.objects[0]
+        let site = SiteScene(
+            boundary: initialBoundary,
+            roads: [],
+            urbanScene: UrbanScene(
+                street: UrbanScene.demo.street,
+                objects: [object]
+            )
+        )
+        let root = StreetSceneBuilder().makeScene(from: site)
+        let builder = StreetSceneBuilder()
+
+        builder.replaceBasePlate(in: root, boundary: updatedBoundary)
+
+        let surface = root
+            .findEntity(named: "BasePlate")?
+            .findEntity(named: "BasePlateSurface")
+        guard let surface else {
+            XCTFail("Expected the replacement base plate surface")
+            return
+        }
+
+        XCTAssertEqual(surface.position.x, 10, accuracy: 0.0001)
+        XCTAssertEqual(surface.position.z, 0, accuracy: 0.0001)
+        XCTAssertNotNil(root.findEntity(named: object.kind.rawValue + "-" + object.id.uuidString))
     }
 }
 
@@ -352,6 +654,66 @@ final class RoadPlanGeometryTests: XCTestCase {
             geometry.strips.filter { $0.side == .positiveX }.count,
             3
         )
+    }
+}
+
+final class RoadRotationSolverTests: XCTestCase {
+    func testPositiveQuarterTurnFollowsRealityKitYRotation() {
+        let angle = RoadRotationSolver.signedAngle(
+            from: [0, 1],
+            to: [1, 0]
+        )
+
+        XCTAssertEqual(angle, .pi / 2, accuracy: 0.0001)
+    }
+
+    func testNegativeQuarterTurnIsSigned() {
+        let angle = RoadRotationSolver.signedAngle(
+            from: [0, 1],
+            to: [-1, 0]
+        )
+
+        XCTAssertEqual(angle, -.pi / 2, accuracy: 0.0001)
+    }
+
+    func testDegeneratePointerVectorProducesNoRotationDelta() {
+        XCTAssertEqual(
+            RoadRotationSolver.signedAngle(from: .zero, to: [1, 0]),
+            0,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            RoadRotationSolver.signedAngle(from: [0, 1], to: .zero),
+            0,
+            accuracy: 0.0001
+        )
+    }
+
+    func testResolveAddsPointerDeltaToInitialRotation() {
+        let resolved = RoadRotationSolver.resolve(
+            initialRotation: .pi / 4,
+            center: .zero,
+            startPoint: [0, 1],
+            currentPoint: [1, 0]
+        )
+
+        XCTAssertEqual(resolved, 3 * .pi / 4, accuracy: 0.0001)
+    }
+
+    func testResolveUsesShortestSignedPathAcrossAngleWrap() {
+        let startAngle = Float.pi - 0.02
+        let currentAngle = -Float.pi + 0.02
+        let startPoint = SIMD2<Float>(sin(startAngle), cos(startAngle))
+        let currentPoint = SIMD2<Float>(sin(currentAngle), cos(currentAngle))
+
+        let delta = RoadRotationSolver.resolve(
+            initialRotation: 0,
+            center: .zero,
+            startPoint: startPoint,
+            currentPoint: currentPoint
+        )
+
+        XCTAssertEqual(delta, 0.04, accuracy: 0.0001)
     }
 }
 
@@ -690,6 +1052,38 @@ final class SitePlanInteractionGeometryTests: XCTestCase {
             SitePlanProjection.make(from: site)
         )
         XCTAssertEqual(frame.viewport.bounds, frame.projection.bounds)
+    }
+
+    func testPlanFrameFitsALargerBoundaryByReducingWorldToScreenScale() {
+        let smallSite = SiteScene(
+            boundary: SiteBoundary(
+                contentBounds: SiteBounds(minX: 0, maxX: 10, minZ: 0, maxZ: 10)
+            ),
+            roads: [],
+            urbanScene: UrbanScene(street: UrbanScene.demo.street, objects: [])
+        )
+        let largeSite = SiteScene(
+            boundary: SiteBoundary(
+                contentBounds: SiteBounds(minX: 0, maxX: 100, minZ: 0, maxZ: 100)
+            ),
+            roads: [],
+            urbanScene: UrbanScene(street: UrbanScene.demo.street, objects: [])
+        )
+        let smallFrame = SitePlanFrame(
+            site: smallSite,
+            canvasSize: CGSize(width: 500, height: 500)
+        )
+        let largeFrame = SitePlanFrame(
+            site: largeSite,
+            canvasSize: CGSize(width: 500, height: 500)
+        )
+
+        let smallWidth = smallFrame.viewport.screenPoint(for: [10, 0]).x
+            - smallFrame.viewport.screenPoint(for: [0, 0]).x
+        let largeWidth = largeFrame.viewport.screenPoint(for: [100, 0]).x
+            - largeFrame.viewport.screenPoint(for: [0, 0]).x
+
+        XCTAssertLessThan(largeWidth, smallWidth)
     }
 
     func testHitTesterFindsObjectFromScreenPoint() {
@@ -1248,6 +1642,21 @@ final class SceneStoreTests: XCTestCase {
         XCTAssertEqual(store.proposedScene.objects[0].position, original.objects[0].position)
     }
 
+    func testBoundaryUpdateChangesProposedSceneAndSupportsUndo() {
+        let store = SceneStore()
+        let originalBoundary = store.proposedScene.boundary
+        let updatedBoundary = SiteBoundary(
+            contentBounds: SiteBounds(minX: -50, maxX: 50, minZ: -40, maxZ: 40),
+            margin: 3
+        )
+
+        XCTAssertTrue(store.updateBoundary(updatedBoundary))
+        XCTAssertEqual(store.proposedScene.boundary, updatedBoundary)
+        XCTAssertEqual(store.originalScene.boundary, originalBoundary)
+        XCTAssertTrue(store.undo())
+        XCTAssertEqual(store.proposedScene.boundary, originalBoundary)
+    }
+
     func testRotatingObjectUpdatesRotation() {
         let store = SceneStore()
         let objectID = store.proposedScene.objects[0].id
@@ -1399,6 +1808,59 @@ final class SceneStoreTests: XCTestCase {
 
         XCTAssertTrue(store.resizeRoad(id: road.id, to: 42))
         XCTAssertEqual(store.road(with: road.id)?.length, 42)
+    }
+
+    func testRotatingRoadUpdatesOnlyProposedCanonicalRoadAndSupportsUndoRedo() {
+        let store = SceneStore(scene: UrbanScene.demo)
+        let road = store.proposedScene.roads[0]
+        let originalRoad = road
+        let originalScene = store.originalScene
+
+        XCTAssertTrue(store.rotateRoad(id: road.id, to: .pi / 3))
+
+        let updatedRoad = store.road(with: road.id)
+        XCTAssertEqual(updatedRoad?.rotation ?? 0, .pi / 3, accuracy: 0.0001)
+        XCTAssertEqual(updatedRoad?.position, originalRoad.position)
+        XCTAssertEqual(updatedRoad?.length, originalRoad.length)
+        XCTAssertEqual(updatedRoad?.elevation, originalRoad.elevation)
+        XCTAssertEqual(updatedRoad?.crossSection, originalRoad.crossSection)
+        XCTAssertEqual(store.originalScene, originalScene)
+
+        XCTAssertTrue(store.undo())
+        XCTAssertEqual(store.road(with: road.id), originalRoad)
+        XCTAssertTrue(store.redo())
+        XCTAssertEqual(
+            store.road(with: road.id)?.rotation ?? 0,
+            .pi / 3,
+            accuracy: 0.0001
+        )
+    }
+
+    func testRotatingRoadRejectsNonFiniteAnglesAndUnknownRoads() {
+        let store = SceneStore(scene: UrbanScene.demo)
+        let original = store.proposedScene
+
+        XCTAssertFalse(store.rotateRoad(id: UUID(), to: 0.5))
+        XCTAssertFalse(store.rotateRoad(id: original.roads[0].id, to: .infinity))
+        XCTAssertEqual(store.proposedScene, original)
+        XCTAssertFalse(store.canUndo)
+    }
+
+    func testRotatedCanonicalRoadFeedsRotatedPlanGeometry() {
+        let store = SceneStore(scene: UrbanScene.demo)
+        let roadID = store.proposedScene.roads[0].id
+
+        XCTAssertTrue(store.rotateRoad(id: roadID, to: .pi / 2))
+        guard let road = store.road(with: roadID) else {
+            XCTFail("Expected the canonical road to remain available")
+            return
+        }
+
+        let geometry = RoadPlanGeometry.make(from: road)
+        let direction = geometry.centerline[1] - geometry.centerline[0]
+
+        XCTAssertEqual(direction.x, road.length, accuracy: 0.0001)
+        XCTAssertEqual(direction.y, 0, accuracy: 0.0001)
     }
 
     func testUpdatingRoadWidthUpdatesCanonicalCrossSection() {

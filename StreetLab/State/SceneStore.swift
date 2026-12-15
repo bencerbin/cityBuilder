@@ -181,12 +181,43 @@ final class SceneStore: ObservableObject {
     }
 
     @discardableResult
+    func rotateRoad(id: UUID, to rotation: Float) -> Bool {
+        guard rotation.isFinite else { return false }
+
+        return mutateRoad(id: id, label: "Rotate road") { road in
+            road.rotation = rotation
+        }
+    }
+
+    @discardableResult
     func resizeRoad(id: UUID, to length: Float) -> Bool {
         guard length.isFinite, length > 0.1 else { return false }
 
         return mutateRoad(id: id, label: "Resize road") { road in
             road.length = length
         }
+    }
+
+    @discardableResult
+    func updateBoundary(_ boundary: SiteBoundary) -> Bool {
+        let bounds = boundary.bounds
+        guard
+            bounds.minX.isFinite,
+            bounds.maxX.isFinite,
+            bounds.minZ.isFinite,
+            bounds.maxZ.isFinite,
+            bounds.width > 0,
+            bounds.depth > 0
+        else { return false }
+
+        let before = proposedScene
+        guard before.boundary != boundary else { return false }
+
+        var siteScene = proposedScene
+        siteScene.boundary = boundary
+        proposedScene = siteScene
+        recordHistoryIfNeeded(label: "Resize site boundary", before: before)
+        return true
     }
 
     @discardableResult

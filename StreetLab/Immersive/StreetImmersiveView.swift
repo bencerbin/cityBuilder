@@ -4,6 +4,7 @@ import SwiftUI
 struct StreetImmersiveView: View {
     @ObservedObject var sceneStore: SceneStore
     @EnvironmentObject private var placementStore: PlacementStore
+    @EnvironmentObject private var presentationStore: SitePresentationStore
     @Environment(\.openWindow) private var openWindow
     @StateObject private var runtime: SceneRuntime
     @State private var manipulationSession: ManipulationSession?
@@ -22,6 +23,9 @@ struct StreetImmersiveView: View {
             )
         } update: { _ in
             runtime.synchronize(with: sceneStore.proposedScene)
+            runtime.updatePresentationScale(
+                presentationStore.viewingScale
+            )
             runtime.synchronizePlacementPreview(
                 definition: placementStore.activeDefinition,
                 session: placementStore.session
@@ -300,7 +304,7 @@ struct StreetImmersiveView: View {
 }
 
 @MainActor
-private final class SceneRuntime: ObservableObject {
+final class SceneRuntime: ObservableObject {
     private let assetStore: ImportedAssetStore
     private let registry = EntityRegistry()
     private var root: Entity?
@@ -314,7 +318,7 @@ private final class SceneRuntime: ObservableObject {
     private var loadingImportedModelKeys = Set<String>()
     private var baseSizes: [UUID: SIMD3<Float>] = [:]
     private var renderedRoads: [RoadSegment] = []
-
+    private var renderedBoundary: SiteBoundary = .empty
     init(assetStore: ImportedAssetStore) {
         self.assetStore = assetStore
     }
@@ -334,14 +338,20 @@ private final class SceneRuntime: ObservableObject {
             baseSizes[object.id] = VisualSizingPolicy.baseSize(for: object)
         }
         renderedRoads = site.roads
+        renderedBoundary = site.boundary
 
         // The model remains in real-world metres. This transform is only for the
         // initial simulator presentation so the whole neighbourhood fits in view.
-        root.scale = SIMD3(repeating: 0.10)
+        root.scale = SitePresentationScaleSolver.rootScale(for: .standard)
         root.position = [0, 0.75, -1.6]
 
         self.root = root
         return root
+    }
+
+    func updatePresentationScale(_ viewingScale: SiteViewingScale) {
+        guard let root else { return }
+        root.scale = SitePresentationScaleSolver.rootScale(for: viewingScale)
     }
 
     func synchronize(with site: SiteScene) {
@@ -354,6 +364,14 @@ private final class SceneRuntime: ObservableObject {
                 roads: site.roads
             )
             renderedRoads = site.roads
+        }
+
+        if renderedBoundary != site.boundary, let root {
+            StreetSceneBuilder(registry: registry).replaceBasePlate(
+                in: root,
+                boundary: site.boundary
+            )
+            renderedBoundary = site.boundary
         }
 
         for objectID in Array(registry.entities.keys)

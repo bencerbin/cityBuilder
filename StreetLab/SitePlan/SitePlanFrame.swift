@@ -6,6 +6,7 @@ import Foundation
 /// cannot disagree about bounds or screen-to-world conversion.
 struct SitePlanFrame: Equatable {
     let projection: SitePlanProjection
+    let boundary: SiteBoundary
     let viewport: PlanViewport
 
     init(
@@ -14,8 +15,10 @@ struct SitePlanFrame: Equatable {
         padding: CGFloat = 24
     ) {
         let projection = SitePlanProjection.make(from: site)
-        self.init(
-            projection: projection,
+        self.projection = projection
+        self.boundary = site.boundary
+        self.viewport = PlanViewport(
+            bounds: projection.bounds,
             canvasSize: canvasSize,
             padding: padding
         )
@@ -27,6 +30,9 @@ struct SitePlanFrame: Equatable {
         padding: CGFloat = 24
     ) {
         self.projection = projection
+        self.boundary = SiteBoundary(
+            polygon: PlanPolygon(points: projection.boundary)
+        )
         self.viewport = PlanViewport(
             bounds: projection.bounds,
             canvasSize: canvasSize,

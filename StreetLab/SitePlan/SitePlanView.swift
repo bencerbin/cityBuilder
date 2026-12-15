@@ -6,7 +6,9 @@ import SwiftUI
 /// only the canonical SiteScene through SceneStore.
 struct SitePlanView: View {
     @ObservedObject var sceneStore: SceneStore
+    @EnvironmentObject private var presentationStore: SitePresentationStore
     @State private var dragSession: SitePlanDragSession?
+    @State private var boundaryResizeSession: SiteBoundaryResizeSession?
 
     var body: some View {
         NavigationStack {
@@ -33,6 +35,42 @@ struct SitePlanView: View {
                                 )
 
                                 if dragSession == nil {
+                                    if boundaryResizeSession == nil,
+                                       let handle = SiteBoundaryResizeSolver.hitTest(
+                                           screenPoint: value.startLocation,
+                                           boundary: frame.boundary,
+                                           viewport: frame.viewport
+                                       ) {
+                                        let startWorldPoint = frame.viewport.worldPoint(
+                                            from: value.startLocation
+                                        )
+                                        sceneStore.selection = nil
+                                        sceneStore.beginHistoryTransaction(
+                                            "Resize site boundary"
+                                        )
+                                        boundaryResizeSession = SiteBoundaryResizeSession(
+                                            initialBoundary: frame.boundary,
+                                            viewport: frame.viewport,
+                                            handle: handle,
+                                            startWorldPoint: startWorldPoint
+                                        )
+                                    }
+                                }
+
+                                if let boundaryResizeSession {
+                                    let worldPoint = boundaryResizeSession.viewport.worldPoint(
+                                        from: value.location
+                                    )
+                                    let boundary = SiteBoundaryResizeSolver.resolve(
+                                        boundary: boundaryResizeSession.initialBoundary,
+                                        handle: boundaryResizeSession.handle,
+                                        currentPoint: worldPoint
+                                    )
+                                    sceneStore.updateBoundary(boundary)
+                                    return
+                                }
+
+                                if dragSession == nil {
                                     guard let session = beginDrag(
                                         at: value.startLocation,
                                         in: frame
@@ -46,6 +84,7 @@ struct SitePlanView: View {
                             .onEnded { _ in
                                 sceneStore.endHistoryTransaction()
                                 dragSession = nil
+                                boundaryResizeSession = nil
                             }
                     )
                 }
@@ -70,6 +109,7 @@ struct SitePlanView: View {
                         systemImage: "road.lanes"
                     )
                     Spacer()
+                    viewingScaleControls
                     Text("Plan view")
                         .foregroundStyle(.secondary)
                 }
@@ -79,6 +119,33 @@ struct SitePlanView: View {
             .navigationTitle("Site Plan")
         }
         .frame(minWidth: 600, minHeight: 500)
+    }
+
+    private var viewingScaleControls: some View {
+        HStack(spacing: 6) {
+            Button {
+                presentationStore.decreaseScale()
+            } label: {
+                Image(systemName: "minus")
+            }
+            .disabled(!presentationStore.viewingScale.canDecrease)
+            .accessibilityLabel("Decrease viewing scale")
+
+            Text(presentationStore.viewingScale.label)
+                .monospacedDigit()
+                .frame(minWidth: 42)
+                .accessibilityLabel("Viewing scale")
+
+            Button {
+                presentationStore.increaseScale()
+            } label: {
+                Image(systemName: "plus")
+            }
+            .disabled(!presentationStore.viewingScale.canIncrease)
+            .accessibilityLabel("Increase viewing scale")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
     }
 
     private var selectedRoadID: UUID? {
@@ -265,6 +332,11 @@ private enum SitePlanRenderer {
             viewport: viewport,
             size: size
         )
+        drawBoundaryHandles(
+            frame.boundary,
+            in: &context,
+            viewport: viewport
+        )
     }
 
     private static func drawTerrain(
@@ -347,6 +419,31 @@ private enum SitePlanRenderer {
             with: .color(.white.opacity(0.8)),
             style: StrokeStyle(lineWidth: 1, dash: [6, 4])
         )
+    }
+
+    private static func drawBoundaryHandles(
+        _ boundary: SiteBoundary,
+        in context: inout GraphicsContext,
+        viewport: PlanViewport
+    ) {
+        guard !boundary.bounds.isEmpty else { return }
+
+        for handle in SiteBoundaryHandle.allCases {
+            let mapped = viewport.screenPoint(
+                for: handle.worldPoint(in: boundary.bounds)
+            )
+            let radius: CGFloat = 7
+            let handlePath = Path(
+                ellipseIn: CGRect(
+                    x: mapped.x - radius,
+                    y: mapped.y - radius,
+                    width: radius * 2,
+                    height: radius * 2
+                )
+            )
+            context.fill(handlePath, with: .color(.accentColor))
+            context.stroke(handlePath, with: .color(.white), lineWidth: 1)
+        }
     }
 
     private static func drawObject(

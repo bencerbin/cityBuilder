@@ -19,9 +19,10 @@ struct StreetSceneBuilder {
         let root = Entity()
         root.name = "StreetLabScene"
 
+        addBasePlate(to: root, boundary: site.boundary)
         addRoads(to: root, roads: site.roads)
         site.urbanSceneProjection.objects.forEach { add($0, to: root) }
-        addSelectionSurface(to: root)
+        addSelectionSurface(to: root, boundary: site.boundary)
 
         // Keep the scene close to eye level in the simulator while retaining metre units.
         root.position = [0, -0.02, 0]
@@ -33,6 +34,15 @@ struct StreetSceneBuilder {
     func replaceRoads(in root: Entity, roads: [RoadSegment]) {
         root.findEntity(named: "Roads")?.removeFromParent()
         addRoads(to: root, roads: roads)
+    }
+
+    /// Rebuilds only the derived site plate and its interaction surface.
+    /// Canonical objects and road entities remain untouched.
+    func replaceBasePlate(in root: Entity, boundary: SiteBoundary) {
+        root.findEntity(named: "BasePlate")?.removeFromParent()
+        root.findEntity(named: "SelectionSurface")?.removeFromParent()
+        addBasePlate(to: root, boundary: boundary)
+        addSelectionSurface(to: root, boundary: boundary)
     }
 
     /// Builds a transient visual preview for an active catalogue placement.
@@ -79,15 +89,45 @@ struct StreetSceneBuilder {
         return preview
     }
 
-    private func addSelectionSurface(to root: Entity) {
+    private func addBasePlate(to root: Entity, boundary: SiteBoundary) {
+        let bounds = boundary.bounds
+        guard bounds.width > 0, bounds.depth > 0 else { return }
+
+        let plate = Entity()
+        plate.name = "BasePlate"
+        let surface = ModelEntity(
+            mesh: .generateBox(size: [bounds.width, 0.08, bounds.depth]),
+            materials: [
+                SimpleMaterial(
+                    color: .init(red: 0.20, green: 0.22, blue: 0.24, alpha: 1),
+                    isMetallic: false
+                )
+            ]
+        )
+        surface.name = "BasePlateSurface"
+        surface.position = [
+            (bounds.minX + bounds.maxX) / 2,
+            -0.18,
+            (bounds.minZ + bounds.maxZ) / 2
+        ]
+        plate.addChild(surface)
+        root.addChild(plate)
+    }
+
+    private func addSelectionSurface(to root: Entity, boundary: SiteBoundary) {
+        let bounds = boundary.bounds
+        let width = max(bounds.width, 100)
+        let depth = max(bounds.depth, 100)
+        let centerX = bounds.isEmpty ? 0 : (bounds.minX + bounds.maxX) / 2
+        let centerZ = bounds.isEmpty ? 0 : (bounds.minZ + bounds.maxZ) / 2
         let surface = Entity()
         surface.name = "SelectionSurface"
-        surface.position = [0, -0.25, 0]
+        surface.position = [centerX, -0.12, centerZ]
         surface.components.set(BackgroundSurfaceComponent())
         surface.components.set(InputTargetComponent())
         surface.components.set(
             CollisionComponent(
-                shapes: [.generateBox(size: [100, 0.1, 100])]
+                shapes: [.generateBox(size: [width, 0.1, depth])]
             )
         )
         root.addChild(surface)

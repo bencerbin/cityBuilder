@@ -53,7 +53,7 @@ struct RoadSegment: Identifiable, Codable, Equatable {
 struct SiteScene: Codable, Equatable, Identifiable {
     let id: UUID
     var name: String
-    var boundary: PlanPolygon
+    var boundary: SiteBoundary
     var roads: [RoadSegment]
     var terrain: TerrainModel
     var urbanScene: UrbanScene
@@ -61,7 +61,7 @@ struct SiteScene: Codable, Equatable, Identifiable {
     init(
         id: UUID = UUID(),
         name: String = "Untitled Site",
-        boundary: PlanPolygon = PlanPolygon(points: []),
+        boundary: SiteBoundary = .empty,
         roads: [RoadSegment] = [],
         terrain: TerrainModel = TerrainModel(),
         urbanScene: UrbanScene = .demo
@@ -72,6 +72,25 @@ struct SiteScene: Codable, Equatable, Identifiable {
         self.roads = roads
         self.terrain = terrain
         self.urbanScene = urbanScene
+    }
+
+    /// Compatibility initializer for callers that still provide a polygon.
+    init(
+        id: UUID = UUID(),
+        name: String = "Untitled Site",
+        boundary: PlanPolygon,
+        roads: [RoadSegment] = [],
+        terrain: TerrainModel = TerrainModel(),
+        urbanScene: UrbanScene = .demo
+    ) {
+        self.init(
+            id: id,
+            name: name,
+            boundary: SiteBoundary(polygon: boundary),
+            roads: roads,
+            terrain: terrain,
+            urbanScene: urbanScene
+        )
     }
 
     /// Compatibility projection for systems that still operate on UrbanScene.
@@ -139,7 +158,8 @@ extension UrbanScene {
     /// unchanged for the current RealityKit compatibility path.
     func embeddedAsSiteScene(
         id: UUID = UUID(),
-        name: String = "Untitled Site"
+        name: String = "Untitled Site",
+        boundaryMargin: Float = SiteBoundary.defaultMargin
     ) -> SiteScene {
         let road = RoadSegment(
             position: .zero,
@@ -149,9 +169,17 @@ extension UrbanScene {
             crossSection: street
         )
 
+        let boundary = SiteBoundary.initialized(
+            from: self,
+            roads: [road],
+            terrain: TerrainModel(),
+            margin: boundaryMargin
+        )
+
         return SiteScene(
             id: id,
             name: name,
+            boundary: boundary,
             roads: [road],
             urbanScene: self
         )
