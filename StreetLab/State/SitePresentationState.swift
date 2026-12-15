@@ -7,11 +7,24 @@ import Foundation
 /// that scene is shown in each presentation and is intentionally separate from
 /// SceneStore's undoable urban edits.
 struct SitePresentationState: Equatable {
-    static let defaultViewportScale: Float = 1
-    static let minimumViewportScale: Float = 0.25
-    static let maximumViewportScale: Float = 4
+    static let minimumViewportWidth: Float = 1
+    static let minimumViewportDepth: Float = 1
+    static let minimumImmersiveScale: Float = 0.25
+    static let maximumImmersiveScale: Float = 4
 
-    var viewportScaleMultiplier: Float = defaultViewportScale
+    /// The world-space rectangle shown by the 2D plan.
+    var planViewport: SitePlanViewport
+
+    /// Defines how the shared plan viewport should affect the 3D presentation.
+    var presentationMode: SitePresentationMode
+
+    init(
+        planViewport: SitePlanViewport = SitePlanViewport(),
+        presentationMode: SitePresentationMode = .tabletop
+    ) {
+        self.planViewport = planViewport
+        self.presentationMode = presentationMode
+    }
 }
 
 @MainActor
@@ -22,16 +35,25 @@ final class SitePresentationStore: ObservableObject {
         self.state = state
     }
 
-    /// Updates the shared display scale without changing canonical geometry.
-    func setViewportScaleMultiplier(_ multiplier: Float) {
-        guard multiplier.isFinite else { return }
+    /// Updates the plan camera rectangle without changing canonical geometry.
+    func setPlanViewport(
+        _ viewport: SitePlanViewport,
+        limits: PlanBounds? = nil
+    ) {
+        guard viewport.areFinite else { return }
 
-        state.viewportScaleMultiplier = min(
-            max(
-                multiplier,
-                SitePresentationState.minimumViewportScale
-            ),
-            SitePresentationState.maximumViewportScale
-        )
+        state.planViewport = limits.map {
+            viewport.clamped(
+                to: $0,
+                minimumSize: [
+                    SitePresentationState.minimumViewportWidth,
+                    SitePresentationState.minimumViewportDepth
+                ]
+            )
+        } ?? viewport
+    }
+
+    func setPresentationMode(_ mode: SitePresentationMode) {
+        state.presentationMode = mode
     }
 }

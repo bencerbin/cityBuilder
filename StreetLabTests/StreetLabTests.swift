@@ -364,8 +364,9 @@ final class PlanViewportTests: XCTestCase {
     )
 
     func testWorldScreenWorldRoundTripPreservesCoordinates() {
+        let visibleBounds = SitePlanViewport(bounds: bounds)
         let viewport = PlanViewport(
-            bounds: bounds,
+            visibleBounds: visibleBounds,
             canvasSize: CGSize(width: 800, height: 600),
             padding: 20
         )
@@ -376,11 +377,12 @@ final class PlanViewportTests: XCTestCase {
 
         XCTAssertEqual(roundTrip.x, worldPoint.x, accuracy: 0.0001)
         XCTAssertEqual(roundTrip.y, worldPoint.y, accuracy: 0.0001)
+        XCTAssertEqual(viewport.visibleBounds, visibleBounds)
     }
 
     func testWorldBoundsMapToFittedPlanEdges() {
         let viewport = PlanViewport(
-            bounds: bounds,
+            visibleBounds: SitePlanViewport(bounds: bounds),
             canvasSize: CGSize(width: 800, height: 600),
             padding: 20
         )
@@ -398,7 +400,7 @@ final class PlanViewportTests: XCTestCase {
 
     func testViewportUsesSameScaleOnBothPlanAxes() {
         let viewport = PlanViewport(
-            bounds: bounds,
+            visibleBounds: SitePlanViewport(bounds: bounds),
             canvasSize: CGSize(width: 800, height: 600),
             padding: 20
         )
@@ -413,7 +415,9 @@ final class PlanViewportTests: XCTestCase {
 
     func testDegenerateViewportStillProducesFiniteCoordinates() {
         let viewport = PlanViewport(
-            bounds: PlanBounds(minX: 0, maxX: 0, minZ: 0, maxZ: 0),
+            visibleBounds: SitePlanViewport(
+                bounds: PlanBounds(minX: 0, maxX: 0, minZ: 0, maxZ: 0)
+            ),
             canvasSize: .zero,
             padding: 0
         )
@@ -427,12 +431,18 @@ final class PlanViewportTests: XCTestCase {
         XCTAssertTrue(worldPoint.y.isFinite)
     }
 
-    func testViewportScaleMultiplierPreservesWorldScreenWorldRoundTrip() {
+    func testExplicitViewportBoundsPreserveWorldScreenWorldRoundTrip() {
         let viewport = PlanViewport(
-            bounds: bounds,
+            visibleBounds: SitePlanViewport(
+                bounds: PlanBounds(
+                    minX: -4,
+                    maxX: 6,
+                    minZ: -8,
+                    maxZ: 12
+                )
+            ),
             canvasSize: CGSize(width: 800, height: 600),
-            padding: 20,
-            scaleMultiplier: 2
+            padding: 20
         )
         let worldPoint: SIMD2<Float> = [2.5, -7]
 
@@ -442,113 +452,704 @@ final class PlanViewportTests: XCTestCase {
 
         XCTAssertEqual(roundTrip.x, worldPoint.x, accuracy: 0.0001)
         XCTAssertEqual(roundTrip.y, worldPoint.y, accuracy: 0.0001)
-        XCTAssertEqual(viewport.scaleMultiplier, 2)
+        XCTAssertEqual(viewport.bounds, PlanBounds(minX: -4, maxX: 6, minZ: -8, maxZ: 12))
+    }
+}
+
+final class SitePlanViewportTests: XCTestCase {
+    func testCenterAndSizeInitializerProducesExpectedBounds() {
+        let viewport = SitePlanViewport(
+            center: [4, -3],
+            size: [8, 10]
+        )
+
+        XCTAssertEqual(
+            viewport.bounds,
+            PlanBounds(minX: 0, maxX: 8, minZ: -8, maxZ: 2)
+        )
+        XCTAssertEqual(viewport.center, [4, -3])
+        XCTAssertEqual(viewport.size, [8, 10])
+    }
+
+    func testTranslationPreservesViewportSize() {
+        let viewport = SitePlanViewport(
+            center: [4, -3],
+            size: [8, 10]
+        )
+
+        let translated = viewport.translated(by: [3, 5])
+
+        XCTAssertEqual(translated.center, [7, 2])
+        XCTAssertEqual(translated.size, viewport.size)
+    }
+
+    func testClampingMovesViewportWithoutChangingSizeWhenItFits() {
+        let viewport = SitePlanViewport(
+            center: [20, -20],
+            size: [4, 6]
+        )
+        let limits = PlanBounds(minX: -10, maxX: 10, minZ: -8, maxZ: 8)
+
+        let clamped = viewport.clamped(to: limits)
+
+        XCTAssertEqual(clamped.center, [8, -5])
+        XCTAssertEqual(clamped.size, [4, 6])
+    }
+
+    func testNonFiniteViewportIsMarkedInvalid() {
+        let viewport = SitePlanViewport(
+            bounds: PlanBounds(
+                minX: -.infinity,
+                maxX: 10,
+                minZ: -10,
+                maxZ: 10
+            )
+        )
+
+        XCTAssertFalse(viewport.areFinite)
     }
 }
 
 @MainActor
 final class SitePresentationStateTests: XCTestCase {
-    func testPresentationStateDefaultsToNeutralScale() {
+    func testPresentationStateOwnsExplicitPlanViewport() {
         let store = SitePresentationStore()
 
         XCTAssertEqual(
-            store.state.viewportScaleMultiplier,
-            SitePresentationState.defaultViewportScale
+            store.state.planViewport,
+            SitePlanViewport()
         )
     }
 
-    func testPresentationScaleIsClampedWithoutChangingSceneGeometry() {
+    func testPresentationModeIsExplicitAndIndependentOfSceneGeometry() {
         let store = SitePresentationStore()
         let sceneStore = SceneStore()
         let originalScene = sceneStore.proposedScene
 
-        store.setViewportScaleMultiplier(99)
+        XCTAssertEqual(store.state.presentationMode, .tabletop)
+        store.setPresentationMode(.immersive)
 
-        XCTAssertEqual(
-            store.state.viewportScaleMultiplier,
-            SitePresentationState.maximumViewportScale
-        )
+        XCTAssertEqual(store.state.presentationMode, .immersive)
         XCTAssertEqual(sceneStore.proposedScene, originalScene)
     }
 
-    func testNonFinitePresentationScaleIsIgnored() {
+    func testPlanViewportChangesWithoutChangingSceneGeometry() {
         let store = SitePresentationStore()
+        let sceneStore = SceneStore()
+        let originalScene = sceneStore.proposedScene
+        let viewport = SitePlanViewport(
+            center: [4, -3],
+            size: [8, 10]
+        )
 
-        store.setViewportScaleMultiplier(.infinity)
+        store.setPlanViewport(viewport)
+
+        XCTAssertEqual(store.state.planViewport, viewport)
+        XCTAssertEqual(sceneStore.proposedScene, originalScene)
+    }
+
+    func testViewportOutsideLimitsIsClamped() {
+        let store = SitePresentationStore()
+        let limits = PlanBounds(minX: -10, maxX: 10, minZ: -8, maxZ: 8)
+
+        store.setPlanViewport(
+            SitePlanViewport(center: [20, -20], size: [4, 4]),
+            limits: limits
+        )
 
         XCTAssertEqual(
-            store.state.viewportScaleMultiplier,
-            SitePresentationState.defaultViewportScale
+            store.state.planViewport.center,
+            [8, -6]
         )
+    }
+
+    func testNonFiniteViewportUpdateIsIgnored() {
+        let store = SitePresentationStore()
+        let initial = store.state.planViewport
+        let invalid = SitePlanViewport(
+            bounds: PlanBounds(
+                minX: .nan,
+                maxX: 10,
+                minZ: -10,
+                maxZ: 10
+            )
+        )
+
+        store.setPlanViewport(invalid)
+
+        XCTAssertEqual(store.state.planViewport, initial)
     }
 }
 
-final class SiteResizeSolverTests: XCTestCase {
-    func testDiagonalDragProducesUniformScaleRatio() {
-        let result = SiteResizeSolver.resolve(
-            anchor: [0, 0],
-            initialHandle: [2, 2],
-            currentHandle: [4, 4]
+final class ImmersiveFramingSolverTests: XCTestCase {
+    private let baseTransform = SceneBaseTransform(
+        position: [0, 0.75, -1.6],
+        scale: 0.10
+    )
+
+    func testImmersiveModePreservesBaseScaleAndTranslatesTowardViewportFocus() {
+        let viewport = SitePlanViewport(
+            center: [4, -3],
+            size: [18, 18]
         )
 
-        XCTAssertEqual(result.scaleMultiplier, 2, accuracy: 0.0001)
+        let framing = ImmersiveFramingSolver.resolve(
+            viewport: viewport,
+            mode: .immersive,
+            baseTransform: baseTransform
+        )
+
+        XCTAssertEqual(framing.focus, [4, -3])
+        XCTAssertEqual(framing.scaleMultiplier, 1, accuracy: 0.0001)
+        XCTAssertEqual(framing.rootScale, 0.1, accuracy: 0.0001)
+        XCTAssertEqual(framing.rootPosition, [-0.4, 0.75, -1.3])
     }
 
-    func testInitialScaleParticipatesInTheResizeRatio() {
-        let result = SiteResizeSolver.resolve(
-            anchor: [1, 1],
-            initialHandle: [3, 1],
-            currentHandle: [5, 1],
-            initialScale: 2
+    func testTabletopModeScalesFromReferenceViewportSize() {
+        let viewport = SitePlanViewport(
+            center: .zero,
+            size: [18, 18]
         )
 
-        XCTAssertEqual(result.scaleMultiplier, 4, accuracy: 0.0001)
+        let framing = ImmersiveFramingSolver.resolve(
+            viewport: viewport,
+            mode: .tabletop,
+            baseTransform: baseTransform,
+            referenceViewportSize: [36, 36]
+        )
+
+        XCTAssertEqual(framing.scaleMultiplier, 2, accuracy: 0.0001)
+        XCTAssertEqual(framing.rootScale, 0.2, accuracy: 0.0001)
+        XCTAssertEqual(framing.rootPosition, baseTransform.position)
     }
 
-    func testScaleIsClampedToConfiguredRange() {
-        let minimum = SiteResizeSolver.resolve(
-            anchor: .zero,
-            initialHandle: [4, 0],
-            currentHandle: [0.1, 0],
-            minimumScale: 0.5,
-            maximumScale: 3
+    func testViewportSizeDoesNotAffectImmersiveModeScale() {
+        let smallViewport = SitePlanViewport(center: .zero, size: [8, 8])
+        let largeViewport = SitePlanViewport(center: .zero, size: [32, 32])
+
+        let smallFraming = ImmersiveFramingSolver.resolve(
+            viewport: smallViewport,
+            mode: .immersive,
+            baseTransform: baseTransform
         )
-        let maximum = SiteResizeSolver.resolve(
-            anchor: .zero,
-            initialHandle: [1, 0],
-            currentHandle: [10, 0],
-            minimumScale: 0.5,
-            maximumScale: 3
+        let largeFraming = ImmersiveFramingSolver.resolve(
+            viewport: largeViewport,
+            mode: .immersive,
+            baseTransform: baseTransform
         )
 
-        XCTAssertEqual(minimum.scaleMultiplier, 0.5, accuracy: 0.0001)
-        XCTAssertEqual(maximum.scaleMultiplier, 3, accuracy: 0.0001)
+        XCTAssertEqual(smallFraming.rootScale, largeFraming.rootScale)
+        XCTAssertEqual(smallFraming.scaleMultiplier, 1)
+        XCTAssertEqual(largeFraming.scaleMultiplier, 1)
     }
 
-    func testDegenerateInitialDiagonalReturnsFiniteInitialScale() {
-        let result = SiteResizeSolver.resolve(
-            anchor: [2, 3],
-            initialHandle: [2, 3],
-            currentHandle: [100, 100],
-            initialScale: 1.5
+    func testTabletopScaleIsClampedToConfiguredRange() {
+        let viewport = SitePlanViewport(center: .zero, size: [1, 1])
+
+        let framing = ImmersiveFramingSolver.resolve(
+            viewport: viewport,
+            mode: .tabletop,
+            baseTransform: baseTransform,
+            referenceViewportSize: [36, 36],
+            minimumScaleMultiplier: 0.5,
+            maximumScaleMultiplier: 3
         )
 
-        XCTAssertEqual(result.scaleMultiplier, 1.5, accuracy: 0.0001)
-        XCTAssertTrue(result.scaleMultiplier.isFinite)
+        XCTAssertEqual(framing.scaleMultiplier, 3, accuracy: 0.0001)
+        XCTAssertEqual(framing.rootScale, 0.3, accuracy: 0.0001)
     }
 
-    func testScaledPointKeepsAnchorFixed() {
-        let anchor: SIMD2<Float> = [5, -2]
-        let point: SIMD2<Float> = [9, 4]
+    func testResolutionIsAbsoluteAndIdempotent() {
+        let viewport = SitePlanViewport(
+            center: [2, 5],
+            size: [18, 12]
+        )
+
+        let first = ImmersiveFramingSolver.resolve(
+            viewport: viewport,
+            mode: .tabletop,
+            baseTransform: baseTransform
+        )
+        let second = ImmersiveFramingSolver.resolve(
+            viewport: viewport,
+            mode: .tabletop,
+            baseTransform: baseTransform
+        )
+
+        XCTAssertEqual(first, second)
+    }
+}
+
+final class SiteViewportResizeSolverTests: XCTestCase {
+    private let viewport = SitePlanViewport(
+        bounds: PlanBounds(minX: -10, maxX: 10, minZ: -8, maxZ: 8)
+    )
+
+    func testRightEdgeResizeChangesOnlyWidth() {
+        let result = SiteViewportResizeSolver.resolve(
+            viewport: viewport,
+            handle: .right,
+            currentPoint: [4, 100]
+        )
+
+        XCTAssertEqual(result.viewport.bounds.maxX, 4, accuracy: 0.0001)
+        XCTAssertEqual(result.viewport.bounds.minX, -10, accuracy: 0.0001)
+        XCTAssertEqual(result.viewport.bounds.minZ, -8, accuracy: 0.0001)
+        XCTAssertEqual(result.viewport.bounds.maxZ, 8, accuracy: 0.0001)
+    }
+
+    func testBottomEdgeResizeChangesOnlyDepth() {
+        let result = SiteViewportResizeSolver.resolve(
+            viewport: viewport,
+            handle: .bottom,
+            currentPoint: [100, -3]
+        )
+
+        XCTAssertEqual(result.viewport.bounds.minZ, -3, accuracy: 0.0001)
+        XCTAssertEqual(result.viewport.bounds.maxZ, 8, accuracy: 0.0001)
+        XCTAssertEqual(result.viewport.bounds.minX, -10, accuracy: 0.0001)
+        XCTAssertEqual(result.viewport.bounds.maxX, 10, accuracy: 0.0001)
+    }
+
+    func testCornerResizeChangesBothDimensions() {
+        let result = SiteViewportResizeSolver.resolve(
+            viewport: viewport,
+            handle: .bottomRight,
+            currentPoint: [4, -3]
+        )
+
+        XCTAssertEqual(result.viewport.bounds.maxX, 4, accuracy: 0.0001)
+        XCTAssertEqual(result.viewport.bounds.minZ, -3, accuracy: 0.0001)
+        XCTAssertEqual(result.viewport.bounds.minX, -10, accuracy: 0.0001)
+        XCTAssertEqual(result.viewport.bounds.maxZ, 8, accuracy: 0.0001)
+    }
+
+    func testAllEdgeAndCornerHandlesMoveOnlyTheirSelectedEdges() {
+        let cases: [(SiteViewportHandle, SIMD2<Float>, PlanBounds)] = [
+            (.left, [-4, 100], PlanBounds(minX: -4, maxX: 10, minZ: -8, maxZ: 8)),
+            (.top, [100, 3], PlanBounds(minX: -10, maxX: 10, minZ: -8, maxZ: 3)),
+            (.topLeft, [-4, 3], PlanBounds(minX: -4, maxX: 10, minZ: -8, maxZ: 3)),
+            (.topRight, [4, 3], PlanBounds(minX: -10, maxX: 4, minZ: -8, maxZ: 3)),
+            (.bottomLeft, [-4, -3], PlanBounds(minX: -4, maxX: 10, minZ: -3, maxZ: 8))
+        ]
+
+        for (handle, point, expectedBounds) in cases {
+            let result = SiteViewportResizeSolver.resolve(
+                viewport: viewport,
+                handle: handle,
+                currentPoint: point
+            )
+
+            XCTAssertEqual(result.viewport.bounds, expectedBounds)
+        }
+    }
+
+    func testMinimumViewportSizeIsEnforced() {
+        let result = SiteViewportResizeSolver.resolve(
+            viewport: viewport,
+            handle: .bottomRight,
+            currentPoint: [-100, 100],
+            minimumSize: [3, 4]
+        )
+
+        XCTAssertEqual(result.viewport.size, [3, 4])
+    }
+
+    func testViewportIsClampedToSiteLimits() {
+        let limits = PlanBounds(minX: -5, maxX: 5, minZ: -4, maxZ: 4)
+        let result = SiteViewportResizeSolver.resolve(
+            viewport: viewport,
+            handle: .bottomRight,
+            currentPoint: [100, -100],
+            limits: limits
+        )
+
+        XCTAssertEqual(result.viewport.bounds, limits)
+    }
+
+    func testNonFiniteResizePointReturnsOriginalViewport() {
+        let result = SiteViewportResizeSolver.resolve(
+            viewport: viewport,
+            handle: .bottomRight,
+            currentPoint: [.nan, 4]
+        )
+
+        XCTAssertEqual(result.viewport, viewport)
+    }
+}
+
+final class SiteMiniMapGeometryTests: XCTestCase {
+    private let minimapSize = CGSize(width: 190, height: 145)
+
+    func testViewportRectangleShrinksWhenViewportBoundsShrink() {
+        let site = UrbanScene.demo.embeddedAsSiteScene()
+        let projection = SitePlanProjection.make(from: site)
+
+        let normal = SiteMiniMapGeometry(
+            projection: projection,
+            viewport: SitePlanViewport(bounds: projection.bounds),
+            minimapSize: minimapSize
+        )
+        let zoomed = SiteMiniMapGeometry(
+            projection: projection,
+            viewport: SitePlanViewport(
+                center: projection.bounds.center,
+                size: [18, 18]
+            ),
+            minimapSize: minimapSize
+        )
+
+        XCTAssertLessThan(
+            zoomed.viewportRect.width,
+            normal.viewportRect.width
+        )
+        XCTAssertLessThan(
+            zoomed.viewportRect.height,
+            normal.viewportRect.height
+        )
+    }
+
+    func testMapViewportStaysFixedWhilePlanViewportChanges() {
+        let site = UrbanScene.demo.embeddedAsSiteScene()
+        let projection = SitePlanProjection.make(from: site)
+
+        let normal = SiteMiniMapGeometry(
+            projection: projection,
+            viewport: SitePlanViewport(bounds: projection.bounds),
+            minimapSize: minimapSize
+        )
+        let zoomed = SiteMiniMapGeometry(
+            projection: projection,
+            viewport: SitePlanViewport(
+                center: projection.bounds.center,
+                size: [18, 18]
+            ),
+            minimapSize: minimapSize
+        )
+
+        XCTAssertEqual(normal.mapViewport, zoomed.mapViewport)
+
+        let boundaryPoint = projection.boundary[0]
+        XCTAssertEqual(
+            normal.mapViewport.screenPoint(for: boundaryPoint),
+            zoomed.mapViewport.screenPoint(for: boundaryPoint)
+        )
+    }
+
+    func testResizeHandleHitAreaContainsHandleCenter() {
+        let site = UrbanScene.demo.embeddedAsSiteScene()
+        let projection = SitePlanProjection.make(from: site)
+        let geometry = SiteMiniMapGeometry(
+            projection: projection,
+            viewport: SitePlanViewport(bounds: projection.bounds),
+            minimapSize: minimapSize
+        )
+
+        XCTAssertTrue(
+            geometry.containsResizeHandle(
+                CGPoint(
+                    x: geometry.resizeHandleRect.midX,
+                    y: geometry.resizeHandleRect.midY
+                )
+            )
+        )
+    }
+
+    func testEveryVisibleEdgeAndCornerHandleCanBeHit() {
+        let site = UrbanScene.demo.embeddedAsSiteScene()
+        let projection = SitePlanProjection.make(from: site)
+        let geometry = SiteMiniMapGeometry(
+            projection: projection,
+            viewport: SitePlanViewport(
+                center: projection.bounds.center,
+                size: [18, 18]
+            ),
+            minimapSize: minimapSize
+        )
+
+        for handle in SiteViewportHandle.allCases {
+            let rect = geometry.handleRect(for: handle)
+            let center = CGPoint(x: rect.midX, y: rect.midY)
+
+            XCTAssertEqual(
+                geometry.resizeHandle(at: center),
+                handle,
+                "Expected a hit for \(handle)"
+            )
+        }
+    }
+
+    func testViewportInteriorIsMovableButOverviewBackgroundIsNot() {
+        let site = UrbanScene.demo.embeddedAsSiteScene()
+        let projection = SitePlanProjection.make(from: site)
+        let geometry = SiteMiniMapGeometry(
+            projection: projection,
+            viewport: SitePlanViewport(
+                center: projection.bounds.center,
+                size: [18, 18]
+            ),
+            minimapSize: minimapSize
+        )
+
+        XCTAssertTrue(
+            geometry.containsViewport(
+                CGPoint(x: geometry.viewportRect.midX, y: geometry.viewportRect.midY)
+            )
+        )
+        XCTAssertFalse(geometry.containsViewport(CGPoint(x: 12, y: 12)))
+    }
+
+    func testMinimapViewportUsesTheSameWorldCoordinatesAsMainViewport() {
+        let site = UrbanScene.demo.embeddedAsSiteScene()
+        let projection = SitePlanProjection.make(from: site)
+        let viewport = SitePlanViewport(
+            center: projection.bounds.center,
+            size: [18, 18]
+        )
+        let geometry = SiteMiniMapGeometry(
+            projection: projection,
+            viewport: viewport,
+            minimapSize: minimapSize
+        )
+
+        let mappedAnchor = geometry.mapViewport.screenPoint(
+            for: geometry.resizeAnchor
+        )
+        let mappedHandle = geometry.mapViewport.screenPoint(
+            for: geometry.initialHandle
+        )
+
+        XCTAssertEqual(mappedAnchor.x, geometry.viewportRect.minX, accuracy: 0.001)
+        XCTAssertEqual(mappedAnchor.y, geometry.viewportRect.minY, accuracy: 0.001)
+        XCTAssertEqual(mappedHandle.x, geometry.viewportRect.maxX, accuracy: 0.001)
+        XCTAssertEqual(mappedHandle.y, geometry.viewportRect.maxY, accuracy: 0.001)
+    }
+}
+
+@MainActor
+final class SiteMiniMapIntegrationTests: XCTestCase {
+    func testMinimapResizeUsesSharedViewportWithoutMutatingCanonicalSite() {
+        let sceneStore = SceneStore()
+        let presentationStore = SitePresentationStore()
+        let originalSite = sceneStore.proposedScene
+        let projection = SitePlanProjection.make(from: originalSite)
+
+        let initialGeometry = SiteMiniMapGeometry(
+            projection: projection,
+            viewport: presentationStore.state.planViewport,
+            minimapSize: CGSize(width: 190, height: 145)
+        )
+        let initialWidth = initialGeometry.viewportRect.width
+
+        let resizedViewport = SiteViewportResizeSolver.resolve(
+            viewport: presentationStore.state.planViewport,
+            handle: .bottomRight,
+            currentPoint: [8, -8],
+            limits: projection.bounds
+        ).viewport
+        presentationStore.setPlanViewport(
+            resizedViewport,
+            limits: projection.bounds
+        )
+
+        let updatedGeometry = SiteMiniMapGeometry(
+            projection: projection,
+            viewport: presentationStore.state.planViewport,
+            minimapSize: CGSize(width: 190, height: 145)
+        )
 
         XCTAssertEqual(
-            SiteResizeSolver.scaledPoint(anchor, around: anchor, by: 3),
-            anchor
+            presentationStore.state.planViewport.bounds.maxX,
+            8,
+            accuracy: 0.0001
+        )
+        XCTAssertLessThan(updatedGeometry.viewportRect.width, initialWidth)
+        XCTAssertEqual(sceneStore.proposedScene, originalSite)
+        XCTAssertFalse(sceneStore.canUndo)
+
+        let frame = SitePlanFrame(
+            site: originalSite,
+            viewport: presentationStore.state.planViewport,
+            canvasSize: CGSize(width: 800, height: 420)
         )
         XCTAssertEqual(
-            SiteResizeSolver.scaledPoint(point, around: anchor, by: 2),
-            [13, 10]
+            frame.viewport.visibleBounds,
+            presentationStore.state.planViewport
         )
+    }
+
+    func testMovingViewportUpdatesPlanFrameWithoutMutatingCanonicalSite() {
+        let sceneStore = SceneStore()
+        let presentationStore = SitePresentationStore(
+            state: SitePresentationState(
+                planViewport: SitePlanViewport(
+                    center: [0, 0],
+                    size: [12, 12]
+                )
+            )
+        )
+        let originalSite = sceneStore.proposedScene
+        let projection = SitePlanProjection.make(from: originalSite)
+        let initialViewport = presentationStore.state.planViewport
+
+        let movedViewport = initialViewport
+            .translated(by: [4, -3])
+            .clamped(to: projection.bounds)
+        presentationStore.setPlanViewport(
+            movedViewport,
+            limits: projection.bounds
+        )
+
+        let frame = SitePlanFrame(
+            site: originalSite,
+            viewport: presentationStore.state.planViewport,
+            canvasSize: CGSize(width: 800, height: 420)
+        )
+
+        XCTAssertEqual(
+            presentationStore.state.planViewport.center,
+            [4, -3]
+        )
+        XCTAssertEqual(frame.viewport.visibleBounds, movedViewport)
+        XCTAssertEqual(sceneStore.proposedScene, originalSite)
+        XCTAssertFalse(sceneStore.canUndo)
+    }
+
+    func testSharedViewportProducesTabletopFramingWithoutMutatingCanonicalSite() {
+        let sceneStore = SceneStore()
+        let presentationStore = SitePresentationStore(
+            state: SitePresentationState(
+                planViewport: SitePlanViewport(
+                    center: [4, -3],
+                    size: [18, 18]
+                ),
+                presentationMode: .tabletop
+            )
+        )
+        let originalSite = sceneStore.proposedScene
+
+        let framing = ImmersiveFramingSolver.resolve(
+            viewport: presentationStore.state.planViewport,
+            mode: presentationStore.state.presentationMode,
+            baseTransform: .default,
+            referenceViewportSize: [36, 36]
+        )
+
+        XCTAssertEqual(framing.scaleMultiplier, 2, accuracy: 0.0001)
+        XCTAssertEqual(framing.rootPosition, [-0.8, 0.75, -1.0])
+        XCTAssertEqual(sceneStore.proposedScene, originalSite)
+        XCTAssertFalse(sceneStore.canUndo)
+    }
+
+    func testSharedViewportKeepsImmersiveScaleWhileChangingFocus() {
+        let sceneStore = SceneStore()
+        let initialViewport = SitePlanViewport(
+            center: [0, 0],
+            size: [12, 12]
+        )
+        let movedViewport = SitePlanViewport(
+            center: [6, -4],
+            size: [4, 4]
+        )
+        let presentationStore = SitePresentationStore(
+            state: SitePresentationState(
+                planViewport: movedViewport,
+                presentationMode: .immersive
+            )
+        )
+        let originalSite = sceneStore.proposedScene
+
+        let initialFraming = ImmersiveFramingSolver.resolve(
+            viewport: initialViewport,
+            mode: .immersive
+        )
+        let movedFraming = ImmersiveFramingSolver.resolve(
+            viewport: presentationStore.state.planViewport,
+            mode: presentationStore.state.presentationMode
+        )
+
+        XCTAssertEqual(movedFraming.rootScale, initialFraming.rootScale)
+        XCTAssertNotEqual(movedFraming.rootPosition, initialFraming.rootPosition)
+        XCTAssertEqual(sceneStore.proposedScene, originalSite)
+        XCTAssertFalse(sceneStore.canUndo)
+    }
+}
+
+@MainActor
+final class ScenePresentationIntegrationTests: XCTestCase {
+    func testTabletopViewportFlowsFromStoreThroughSolverIntoRealityKitRoot() {
+        let presentationStore = SitePresentationStore(
+            state: SitePresentationState(
+                planViewport: SitePlanViewport(
+                    center: [4, -3],
+                    size: [18, 18]
+                ),
+                presentationMode: .tabletop
+            )
+        )
+        let root = Entity()
+        let framing = ImmersiveFramingSolver.resolve(
+            viewport: presentationStore.state.planViewport,
+            mode: presentationStore.state.presentationMode,
+            baseTransform: .default,
+            referenceViewportSize: [36, 36]
+        )
+
+        ScenePresentationApplier.apply(framing, to: root)
+
+        XCTAssertEqual(root.position, framing.rootPosition)
+        XCTAssertEqual(root.scale, SIMD3(repeating: framing.rootScale))
+        XCTAssertEqual(root.position, [-0.8, 0.75, -1.0])
+        XCTAssertEqual(root.scale, SIMD3(repeating: 0.2))
+    }
+
+    func testImmersiveViewportResizeChangesFocusButPreservesRootScale() {
+        let presentationStore = SitePresentationStore(
+            state: SitePresentationState(
+                planViewport: SitePlanViewport(
+                    center: [6, -4],
+                    size: [4, 4]
+                ),
+                presentationMode: .immersive
+            )
+        )
+        let root = Entity()
+        let initialFraming = ImmersiveFramingSolver.resolve(
+            viewport: SitePlanViewport(
+                center: [0, 0],
+                size: [12, 12]
+            ),
+            mode: .immersive
+        )
+        let resizedFraming = ImmersiveFramingSolver.resolve(
+            viewport: presentationStore.state.planViewport,
+            mode: presentationStore.state.presentationMode
+        )
+
+        ScenePresentationApplier.apply(initialFraming, to: root)
+        ScenePresentationApplier.apply(resizedFraming, to: root)
+
+        XCTAssertEqual(root.position, resizedFraming.rootPosition)
+        XCTAssertEqual(root.scale, SIMD3(repeating: initialFraming.rootScale))
+        XCTAssertNotEqual(root.position, initialFraming.rootPosition)
+    }
+
+    func testRepeatedViewportUpdatesAreAbsoluteNotCumulative() {
+        let root = Entity()
+        let firstFraming = ImmersiveFramingSolver.resolve(
+            viewport: SitePlanViewport(center: [2, 1], size: [18, 18]),
+            mode: .tabletop
+        )
+        let secondFraming = ImmersiveFramingSolver.resolve(
+            viewport: SitePlanViewport(center: [-3, 5], size: [9, 9]),
+            mode: .tabletop
+        )
+
+        ScenePresentationApplier.apply(firstFraming, to: root)
+        ScenePresentationApplier.apply(secondFraming, to: root)
+
+        XCTAssertEqual(root.position, secondFraming.rootPosition)
+        XCTAssertEqual(root.scale, SIMD3(repeating: secondFraming.rootScale))
     }
 }
 
@@ -814,6 +1415,22 @@ final class SitePlanInteractionGeometryTests: XCTestCase {
             SitePlanProjection.make(from: site)
         )
         XCTAssertEqual(frame.viewport.bounds, frame.projection.bounds)
+    }
+
+    func testFrameUsesExplicitSharedViewportBounds() {
+        let site = UrbanScene.demo.embeddedAsSiteScene()
+        let viewport = SitePlanViewport(
+            center: [3, -4],
+            size: [12, 14]
+        )
+        let frame = SitePlanFrame(
+            site: site,
+            viewport: viewport,
+            canvasSize: CGSize(width: 800, height: 600)
+        )
+
+        XCTAssertEqual(frame.viewport.visibleBounds, viewport)
+        XCTAssertEqual(frame.viewport.bounds, viewport.bounds)
     }
 
     func testHitTesterFindsObjectFromScreenPoint() {

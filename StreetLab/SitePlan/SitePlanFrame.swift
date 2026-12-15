@@ -8,18 +8,33 @@ struct SitePlanFrame: Equatable {
     let projection: SitePlanProjection
     let viewport: PlanViewport
 
+    /// Creates a frame fitted to the projected site bounds.
     init(
         site: SiteScene,
         canvasSize: CGSize,
-        padding: CGFloat = 24,
-        scaleMultiplier: Float = SitePresentationState.defaultViewportScale
+        padding: CGFloat = 24
     ) {
         let projection = SitePlanProjection.make(from: site)
         self.init(
             projection: projection,
             canvasSize: canvasSize,
             padding: padding,
-            scaleMultiplier: scaleMultiplier
+            viewport: SitePlanViewport(bounds: projection.bounds)
+        )
+    }
+
+    /// Creates a frame using the shared world-space camera rectangle.
+    init(
+        site: SiteScene,
+        viewport: SitePlanViewport,
+        canvasSize: CGSize,
+        padding: CGFloat = 24
+    ) {
+        self.init(
+            projection: SitePlanProjection.make(from: site),
+            canvasSize: canvasSize,
+            padding: padding,
+            viewport: viewport
         )
     }
 
@@ -27,14 +42,13 @@ struct SitePlanFrame: Equatable {
         projection: SitePlanProjection,
         canvasSize: CGSize,
         padding: CGFloat = 24,
-        scaleMultiplier: Float = SitePresentationState.defaultViewportScale
+        viewport: SitePlanViewport
     ) {
         self.projection = projection
         self.viewport = PlanViewport(
-            bounds: projection.bounds,
+            visibleBounds: viewport,
             canvasSize: canvasSize,
-            padding: padding,
-            scaleMultiplier: scaleMultiplier
+            padding: padding
         )
     }
 }

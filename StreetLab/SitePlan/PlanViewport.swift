@@ -33,6 +33,25 @@ struct PlanBounds: Equatable {
     var depth: Float {
         maxZ - minZ
     }
+
+    var center: SIMD2<Float> {
+        [
+            (minX + maxX) / 2,
+            (minZ + maxZ) / 2
+        ]
+    }
+
+    var topLeft: SIMD2<Float> {
+        [minX, maxZ]
+    }
+
+    var bottomRight: SIMD2<Float> {
+        [maxX, minZ]
+    }
+
+    var areFinite: Bool {
+        minX.isFinite && maxX.isFinite && minZ.isFinite && maxZ.isFinite
+    }
 }
 
 /// Converts between real-world plan coordinates and Canvas coordinates.
@@ -41,24 +60,23 @@ struct PlanBounds: Equatable {
 /// remains square on screen. Any unused space caused by aspect-ratio fitting
 /// is centered inside the viewport.
 struct PlanViewport: Equatable {
-    let bounds: PlanBounds
+    let visibleBounds: SitePlanViewport
     let canvasSize: CGSize
     let padding: CGFloat
-    let scaleMultiplier: Float
+
+    /// Compatibility accessor for geometry code that only needs raw bounds.
+    var bounds: PlanBounds {
+        visibleBounds.bounds
+    }
 
     init(
-        bounds: PlanBounds = .defaultBounds,
+        visibleBounds: SitePlanViewport = SitePlanViewport(),
         canvasSize: CGSize,
-        padding: CGFloat = 24,
-        scaleMultiplier: Float = SitePresentationState.defaultViewportScale
+        padding: CGFloat = 24
     ) {
-        self.bounds = bounds
+        self.visibleBounds = visibleBounds
         self.canvasSize = canvasSize
         self.padding = max(0, padding)
-        self.scaleMultiplier = max(
-            scaleMultiplier.isFinite ? scaleMultiplier : SitePresentationState.defaultViewportScale,
-            0.001
-        )
     }
 
     func screenPoint(for worldPoint: SIMD2<Float>) -> CGPoint {
@@ -77,6 +95,10 @@ struct PlanViewport: Equatable {
         )
     }
 
+    var visibleWorldBounds: PlanBounds {
+        bounds
+    }
+
     private var layoutMetrics: LayoutMetrics {
         let safeWidth = max(CGFloat(bounds.width), 0.001)
         let safeDepth = max(CGFloat(bounds.depth), 0.001)
@@ -86,7 +108,7 @@ struct PlanViewport: Equatable {
             availableWidth / safeWidth,
             availableHeight / safeDepth
         )
-        let scale = baseScale * CGFloat(scaleMultiplier)
+        let scale = baseScale
 
         let renderedSize = CGSize(
             width: safeWidth * scale,

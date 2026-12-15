@@ -13,44 +13,52 @@ struct SitePlanView: View {
         NavigationStack {
             VStack(spacing: 12) {
                 GeometryReader { geometry in
-                    Canvas { context, size in
-                        let frame = SitePlanFrame(
-                            site: sceneStore.proposedScene,
-                            canvasSize: size,
-                            scaleMultiplier: presentationStore.state.viewportScaleMultiplier
-                        )
-                        SitePlanRenderer.draw(
-                            frame,
-                            selection: sceneStore.selection,
-                            in: &context
-                        )
-                    }
-                    .contentShape(Rectangle())
-                    .gesture(
-                        DragGesture(minimumDistance: 0, coordinateSpace: .local)
-                            .onChanged { value in
-                                let frame = SitePlanFrame(
-                                    site: sceneStore.proposedScene,
-                                    canvasSize: geometry.size,
-                                    scaleMultiplier: presentationStore.state.viewportScaleMultiplier
-                                )
+                    ZStack(alignment: .topTrailing) {
+                        Canvas { context, size in
+                            let frame = SitePlanFrame(
+                                site: sceneStore.proposedScene,
+                                viewport: presentationStore.state.planViewport,
+                                canvasSize: size
+                            )
+                            SitePlanRenderer.draw(
+                                frame,
+                                selection: sceneStore.selection,
+                                in: &context
+                            )
+                        }
+                        .contentShape(Rectangle())
+                        .gesture(
+                            DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                                .onChanged { value in
+                                    let frame = SitePlanFrame(
+                                        site: sceneStore.proposedScene,
+                                        viewport: presentationStore.state.planViewport,
+                                        canvasSize: geometry.size
+                                    )
 
-                                if dragSession == nil {
-                                    guard let session = beginDrag(
-                                        at: value.startLocation,
-                                        in: frame
-                                    ) else { return }
-                                    dragSession = session
+                                    if dragSession == nil {
+                                        guard let session = beginDrag(
+                                            at: value.startLocation,
+                                            in: frame
+                                        ) else { return }
+                                        dragSession = session
+                                    }
+
+                                    guard let dragSession else { return }
+                                    updateDrag(dragSession, at: value.location)
                                 }
+                                .onEnded { _ in
+                                    sceneStore.endHistoryTransaction()
+                                    dragSession = nil
+                                }
+                        )
 
-                                guard let dragSession else { return }
-                                updateDrag(dragSession, at: value.location)
-                            }
-                            .onEnded { _ in
-                                sceneStore.endHistoryTransaction()
-                                dragSession = nil
-                            }
-                    )
+                        SiteMiniMapView(
+                            site: sceneStore.proposedScene,
+                            presentationStore: presentationStore
+                        )
+                        .padding(12)
+                    }
                 }
                 .background(Color.black.opacity(0.08))
                 .clipShape(RoundedRectangle(cornerRadius: 18))
@@ -73,7 +81,7 @@ struct SitePlanView: View {
                         systemImage: "road.lanes"
                     )
                     Text(
-                        "Viewport ×\(presentationStore.state.viewportScaleMultiplier, specifier: "%.2f")"
+                        "Viewport \(presentationStore.state.planViewport.size.x, specifier: "%.1f") × \(presentationStore.state.planViewport.size.y, specifier: "%.1f") m"
                     )
                     .monospacedDigit()
                     Spacer()

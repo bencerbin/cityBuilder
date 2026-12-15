@@ -1,6 +1,27 @@
 import RealityKit
 import SwiftUI
 
+/// The small RealityKit boundary between pure framing math and the live scene.
+/// Keeping this operation centralized makes it possible to test that solver
+/// output is applied absolutely rather than accumulated frame over frame.
+@MainActor
+enum ScenePresentationApplier {
+    static func apply(_ transform: SceneBaseTransform, to entity: Entity) {
+        entity.position = transform.position
+        entity.scale = SIMD3(repeating: transform.scale)
+    }
+
+    static func apply(_ framing: ImmersiveFraming, to entity: Entity) {
+        apply(
+            SceneBaseTransform(
+                position: framing.rootPosition,
+                scale: framing.rootScale
+            ),
+            to: entity
+        )
+    }
+}
+
 struct StreetImmersiveView: View {
     @ObservedObject var sceneStore: SceneStore
     @EnvironmentObject private var placementStore: PlacementStore
@@ -23,8 +44,11 @@ struct StreetImmersiveView: View {
             )
         } update: { _ in
             runtime.synchronize(with: sceneStore.proposedScene)
-            runtime.updatePresentationScale(
-                presentationStore.state.viewportScaleMultiplier
+            runtime.updatePresentationMode(
+                presentationStore.state.presentationMode
+            )
+            runtime.updatePresentationViewport(
+                presentationStore.state.planViewport
             )
             runtime.synchronizePlacementPreview(
                 definition: placementStore.activeDefinition,
@@ -318,6 +342,8 @@ private final class SceneRuntime: ObservableObject {
     private var loadingImportedModelKeys = Set<String>()
     private var baseSizes: [UUID: SIMD3<Float>] = [:]
     private var renderedRoads: [RoadSegment] = []
+    private let basePresentationTransform = SceneBaseTransform.default
+    private var presentationMode: SitePresentationMode = .tabletop
 
     init(assetStore: ImportedAssetStore) {
         self.assetStore = assetStore
@@ -341,20 +367,33 @@ private final class SceneRuntime: ObservableObject {
 
         // The model remains in real-world metres. This transform is only for the
         // initial simulator presentation so the whole neighbourhood fits in view.
-        root.scale = SIMD3(repeating: 0.10)
-        root.position = [0, 0.75, -1.6]
+        ScenePresentationApplier.apply(basePresentationTransform, to: root)
 
         self.root = root
         return root
     }
 
-    func updatePresentationScale(_ multiplier: Float) {
-        guard let root, multiplier.isFinite else { return }
-        let clampedMultiplier = min(
-            max(multiplier, SitePresentationState.minimumViewportScale),
-            SitePresentationState.maximumViewportScale
+    func updatePresentationMode(_ mode: SitePresentationMode) {
+        presentationMode = mode
+    }
+
+    /// Applies an absolute transform derived from the shared site-plan viewport.
+    ///
+    /// The canonical SiteScene is deliberately not passed here: this is a
+    /// presentation-only update. RealityKit gestures can continue converting
+    /// points into the root's local space after the root moves or scales.
+    func updatePresentationViewport(_ viewport: SitePlanViewport) {
+        guard let root else { return }
+
+        let framing = ImmersiveFramingSolver.resolve(
+            viewport: viewport,
+            mode: presentationMode,
+            baseTransform: basePresentationTransform,
+            minimumScaleMultiplier: SitePresentationState.minimumImmersiveScale,
+            maximumScaleMultiplier: SitePresentationState.maximumImmersiveScale
         )
-        root.scale = SIMD3(repeating: 0.10 * clampedMultiplier)
+
+        ScenePresentationApplier.apply(framing, to: root)
     }
 
     func synchronize(with site: SiteScene) {

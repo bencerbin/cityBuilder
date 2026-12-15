@@ -19,7 +19,15 @@ struct StreetLabApp: App {
             )
         )
         _presentationStore = StateObject(
-            wrappedValue: SitePresentationStore()
+            wrappedValue: SitePresentationStore(
+                state: SitePresentationState(
+                    planViewport: SitePlanViewport(
+                        bounds: SitePlanProjection.make(
+                            from: sceneStore.proposedScene
+                        ).bounds
+                    )
+                )
+            )
         )
         self.importedAssetStore = importedAssetStore
     }

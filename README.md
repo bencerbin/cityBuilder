@@ -46,16 +46,16 @@ Each phase should build against `xrsimulator` before the next one begins.
 ## Immediate site-lab objectives
 
 1. Add an empty canonical site ground/base plate so the current road is part of a bounded site rather than an isolated street. The initial base-plate foundation is implemented; the remaining work is richer ground/terrain editing.
-2. Add a shared site-plan presentation model with a resizable overview/minimap and a synchronized 3D framing scale. The presentation state, viewport multiplier, and 3D root-scale hook are implemented; the remaining work is the interactive minimap and resize handle. Keep real-world object dimensions in metres; resizing the viewport must not silently resize buildings or roads.
+2. Add a shared site-plan presentation model with a resizable overview/minimap and synchronized 3D framing semantics. The presentation mode, world-space viewport, minimap manipulation, pure immersive framing solver, and centralized base transform are implemented. RealityKit synchronization from that framing state remains the next step. Keep real-world object dimensions in metres; resizing the viewport must not silently resize buildings or roads.
 3. Add interactive road drawing from the site plan. This is planned but not implemented yet; drawn roads will eventually become canonical `RoadSegment` values and open directly in the Road Editor.
 
 ### Viewport-resizing implementation roadmap
 
-1. Add the minimap overview and current-viewport rectangle.
-2. Add a minimap resize/zoom handle backed by `SiteResizeSolver` and the pure viewport-scale state.
-3. Add plan-camera center and zoom state so the main plan can pan and zoom independently from content geometry.
-4. Wire the minimap gesture to `SitePresentationStore`, then apply the multiplier to both `PlanViewport` and the immersive root presentation transform.
-5. Add interaction tests proving that viewport changes update both presentations without changing `SiteScene`, object dimensions, or undo history.
+1. Add the minimap overview and current-viewport rectangle. Implemented.
+2. Add a minimap viewport backed by `SitePlanViewport` and rectangle-based resize math. The viewport model, visible edge/corner handles, and viewport dragging are implemented.
+3. Represent plan-camera center and zoom as `SitePlanViewport` state. Implemented.
+4. Wire `ImmersiveFramingSolver` into `SceneRuntime` so minimap focus changes update the immersive root presentation transform.
+5. Add integration tests proving that viewport changes update both presentations without changing `SiteScene`, object dimensions, or undo history.
 
 ## Post-MVP TODO
 
