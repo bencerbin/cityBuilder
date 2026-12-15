@@ -12,6 +12,7 @@ enum SitePlanHit: Equatable {
     case road(UUID)
     case roadStrip(UUID, StreetSectionSide, StreetSectionKind)
     case roadEnd(UUID, RoadEnd)
+    case roadRotation(UUID)
     case empty
 }
 
@@ -26,6 +27,18 @@ enum PlanHitTester {
         in frame: SitePlanFrame,
         selection: SiteSelection? = nil
     ) -> SitePlanHit {
+        if let selectedRoadID = selectedRoadID(from: selection),
+           let selectedRoad = frame.projection.roads.first(where: {
+               $0.roadID == selectedRoadID
+           }),
+           hitRoadRotation(
+               screenPoint: screenPoint,
+               road: selectedRoad,
+               viewport: frame.viewport
+           ) {
+            return .roadRotation(selectedRoad.roadID)
+        }
+
         if let selectedRoadID = selectedRoadID(from: selection),
            let selectedRoad = frame.projection.roads.first(where: {
                $0.roadID == selectedRoadID
@@ -93,6 +106,16 @@ enum PlanHitTester {
         }
 
         return nil
+    }
+
+    private static func hitRoadRotation(
+        screenPoint: CGPoint,
+        road: RoadPlanGeometry,
+        viewport: PlanViewport
+    ) -> Bool {
+        let handle = viewport.screenPoint(for: road.rotationHandlePoint)
+        let hitRadius: CGFloat = 14
+        return distanceSquared(screenPoint, handle) <= hitRadius * hitRadius
     }
 
     private static func distanceSquared(_ lhs: CGPoint, _ rhs: CGPoint) -> CGFloat {

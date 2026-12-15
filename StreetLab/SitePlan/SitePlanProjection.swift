@@ -23,6 +23,7 @@ struct SitePlanProjection: Equatable {
 
         var boundPoints = boundary
         boundPoints.append(contentsOf: roads.flatMap(\.outerPolygon))
+        boundPoints.append(contentsOf: roads.map(\.rotationHandlePoint))
         boundPoints.append(contentsOf: objects.flatMap(\.footprint))
         boundPoints.append(contentsOf: terrain.map(\.position))
 

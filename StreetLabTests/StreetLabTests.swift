@@ -627,6 +627,21 @@ final class RoadPlanGeometryTests: XCTestCase {
         XCTAssertEqual(direction.y, 0, accuracy: 0.0001)
     }
 
+    func testRotationHandleSitsBeyondPositiveEndAndAwayFromRoadAxis() {
+        let road = RoadSegment(
+            position: [3, 7],
+            rotation: 0,
+            length: 12
+        )
+        let geometry = RoadPlanGeometry.make(from: road)
+        let endpoint = geometry.centerline[1]
+        let handleOffset = geometry.rotationHandlePoint - endpoint
+        let direction = geometry.centerline[1] - geometry.centerline[0]
+
+        XCTAssertEqual(simd_dot(handleOffset, direction), 36, accuracy: 0.0001)
+        XCTAssertNotEqual(geometry.rotationHandlePoint, endpoint)
+    }
+
     func testAsymmetricRoadGeometryUsesSideSpecificExtents() {
         let road = RoadSegment(
             crossSection: StreetLayout(
@@ -714,6 +729,126 @@ final class RoadRotationSolverTests: XCTestCase {
         )
 
         XCTAssertEqual(delta, 0.04, accuracy: 0.0001)
+    }
+}
+
+final class SitePlanRotationInteractionTests: XCTestCase {
+    func testRotationSessionResolvesPointerMovementAroundRoadCenter() {
+        let roadID = UUID()
+        let session = SitePlanRotationSession(
+            roadID: roadID,
+            viewport: PlanViewport(
+                bounds: PlanBounds(minX: -10, maxX: 10, minZ: -10, maxZ: 10),
+                canvasSize: CGSize(width: 200, height: 200),
+                padding: 0
+            ),
+            center: .zero,
+            startWorldPoint: [0, 1],
+            initialRotation: .pi / 4
+        )
+
+        XCTAssertEqual(
+            session.rotation(at: [1, 0]),
+            3 * .pi / 4,
+            accuracy: 0.0001
+        )
+    }
+
+    func testRotationHandleHitRequiresTheRoadToBeSelected() {
+        let road = RoadSegment(position: .zero, length: 20)
+        let site = SiteScene(
+            boundary: SiteBoundary(
+                contentBounds: SiteBounds(
+                    minX: -30,
+                    maxX: 30,
+                    minZ: -30,
+                    maxZ: 30
+                )
+            ),
+            roads: [road],
+            urbanScene: UrbanScene(street: road.crossSection, objects: [])
+        )
+        let frame = SitePlanFrame(
+            site: site,
+            canvasSize: CGSize(width: 300, height: 300)
+        )
+        let geometry = frame.projection.roads[0]
+        let handlePoint = frame.viewport.screenPoint(
+            for: geometry.rotationHandlePoint
+        )
+
+        XCTAssertEqual(
+            PlanHitTester.hitTest(
+                screenPoint: handlePoint,
+                in: frame,
+                selection: .road(road.id)
+            ),
+            .roadRotation(road.id)
+        )
+        XCTAssertEqual(
+            PlanHitTester.hitTest(
+                screenPoint: handlePoint,
+                in: frame,
+                selection: nil
+            ),
+            .empty
+        )
+    }
+
+    func testProjectionBoundsIncludeTheRotationHandle() {
+        let road = RoadSegment(position: .zero, length: 20)
+        let site = SiteScene(
+            boundary: SiteBoundary(
+                contentBounds: SiteBounds(
+                    minX: -5,
+                    maxX: 5,
+                    minZ: -5,
+                    maxZ: 5
+                )
+            ),
+            roads: [road],
+            urbanScene: UrbanScene(street: road.crossSection, objects: [])
+        )
+
+        let projection = SitePlanProjection.make(from: site)
+        let handle = projection.roads[0].rotationHandlePoint
+
+        XCTAssertGreaterThanOrEqual(handle.x, projection.bounds.minX)
+        XCTAssertLessThanOrEqual(handle.x, projection.bounds.maxX)
+        XCTAssertGreaterThanOrEqual(handle.y, projection.bounds.minZ)
+        XCTAssertLessThanOrEqual(handle.y, projection.bounds.maxZ)
+    }
+
+    func testPositiveRoadEndRemainsAResizeHandle() {
+        let road = RoadSegment(position: .zero, length: 20)
+        let site = SiteScene(
+            boundary: SiteBoundary(
+                contentBounds: SiteBounds(
+                    minX: -30,
+                    maxX: 30,
+                    minZ: -30,
+                    maxZ: 30
+                )
+            ),
+            roads: [road],
+            urbanScene: UrbanScene(street: road.crossSection, objects: [])
+        )
+        let frame = SitePlanFrame(
+            site: site,
+            canvasSize: CGSize(width: 300, height: 300)
+        )
+        let endpoint = frame.viewport.screenPoint(
+            for: frame.projection.roads[0].centerline[1]
+        )
+
+        XCTAssertEqual(
+            PlanHitTester.hitTest(
+                screenPoint: endpoint,
+                in: frame,
+                selection: .road(road.id)
+            ),
+            .roadEnd(road.id, .positive)
+        )
     }
 }
 

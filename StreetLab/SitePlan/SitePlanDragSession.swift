@@ -16,3 +16,20 @@ struct SitePlanDragSession: Equatable {
     let initialObjectPosition: SIMD3<Float>?
     let initialRoadPosition: SIMD2<Float>?
 }
+
+struct SitePlanRotationSession: Equatable {
+    let roadID: UUID
+    let viewport: PlanViewport
+    let center: SIMD2<Float>
+    let startWorldPoint: SIMD2<Float>
+    let initialRotation: Float
+
+    func rotation(at worldPoint: SIMD2<Float>) -> Float {
+        RoadRotationSolver.resolve(
+            initialRotation: initialRotation,
+            center: center,
+            startPoint: startWorldPoint,
+            currentPoint: worldPoint
+        )
+    }
+}

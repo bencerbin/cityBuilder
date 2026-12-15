@@ -8,6 +8,7 @@ struct SitePlanView: View {
     @ObservedObject var sceneStore: SceneStore
     @EnvironmentObject private var presentationStore: SitePresentationStore
     @State private var dragSession: SitePlanDragSession?
+    @State private var rotationSession: SitePlanRotationSession?
     @State private var boundaryResizeSession: SiteBoundaryResizeSession?
 
     var body: some View {
@@ -70,6 +71,41 @@ struct SitePlanView: View {
                                     return
                                 }
 
+                                if rotationSession == nil, dragSession == nil {
+                                    if case .roadRotation(let roadID) = PlanHitTester.hitTest(
+                                        screenPoint: value.startLocation,
+                                        in: frame,
+                                        selection: sceneStore.selection
+                                    ),
+                                    let road = sceneStore.road(with: roadID) {
+                                        let startWorldPoint = frame.viewport.worldPoint(
+                                            from: value.startLocation
+                                        )
+                                        sceneStore.selection = .road(roadID)
+                                        sceneStore.beginHistoryTransaction(
+                                            "Rotate road"
+                                        )
+                                        rotationSession = SitePlanRotationSession(
+                                            roadID: roadID,
+                                            viewport: frame.viewport,
+                                            center: road.position,
+                                            startWorldPoint: startWorldPoint,
+                                            initialRotation: road.rotation
+                                        )
+                                    }
+                                }
+
+                                if let rotationSession {
+                                    let worldPoint = rotationSession.viewport.worldPoint(
+                                        from: value.location
+                                    )
+                                    sceneStore.rotateRoad(
+                                        id: rotationSession.roadID,
+                                        to: rotationSession.rotation(at: worldPoint)
+                                    )
+                                    return
+                                }
+
                                 if dragSession == nil {
                                     guard let session = beginDrag(
                                         at: value.startLocation,
@@ -84,6 +120,7 @@ struct SitePlanView: View {
                             .onEnded { _ in
                                 sceneStore.endHistoryTransaction()
                                 dragSession = nil
+                                rotationSession = nil
                                 boundaryResizeSession = nil
                             }
                     )
@@ -231,6 +268,9 @@ struct SitePlanView: View {
                 initialObjectPosition: nil,
                 initialRoadPosition: road.position
             )
+
+        case .roadRotation:
+            return nil
 
         case .empty:
             sceneStore.selection = nil
@@ -540,6 +580,11 @@ private enum SitePlanRenderer {
                 in: &context,
                 viewport: viewport
             )
+            drawRoadRotationHandle(
+                for: road,
+                in: &context,
+                viewport: viewport
+            )
         }
     }
 
@@ -580,6 +625,47 @@ private enum SitePlanRenderer {
             context.fill(handle, with: .color(.accentColor))
             context.stroke(handle, with: .color(.white), lineWidth: 1)
         }
+    }
+
+    private static func drawRoadRotationHandle(
+        for road: RoadPlanGeometry,
+        in context: inout GraphicsContext,
+        viewport: PlanViewport
+    ) {
+        let endpoint = viewport.screenPoint(for: road.centerline.last ?? .zero)
+        let handle = viewport.screenPoint(for: road.rotationHandlePoint)
+
+        var connector = Path()
+        connector.move(to: endpoint)
+        connector.addLine(to: handle)
+        context.stroke(
+            connector,
+            with: .color(.orange.opacity(0.9)),
+            style: StrokeStyle(lineWidth: 2, dash: [4, 3])
+        )
+
+        let radius: CGFloat = 11
+        let handlePath = Path(
+            ellipseIn: CGRect(
+                x: handle.x - radius,
+                y: handle.y - radius,
+                width: radius * 2,
+                height: radius * 2
+            )
+        )
+        context.fill(handlePath, with: .color(.orange))
+        context.stroke(handlePath, with: .color(.white), lineWidth: 2)
+
+        let innerRadius: CGFloat = 4
+        let innerHandlePath = Path(
+            ellipseIn: CGRect(
+                x: handle.x - innerRadius,
+                y: handle.y - innerRadius,
+                width: innerRadius * 2,
+                height: innerRadius * 2
+            )
+        )
+        context.fill(innerHandlePath, with: .color(.white))
     }
 
     private static func selectedRoadID(from selection: SiteSelection?) -> UUID? {

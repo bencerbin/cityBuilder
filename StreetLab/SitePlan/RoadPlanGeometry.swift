@@ -21,6 +21,30 @@ struct RoadPlanGeometry: Equatable {
         strips.reduce(0) { $0 + $1.width }
     }
 
+    /// A small plan-space handle placed just beyond the positive road end.
+    /// Keeping it outside the road separates rotation from length resizing.
+    var rotationHandlePoint: SIMD2<Float> {
+        guard centerline.count >= 2 else {
+            return centerline.first ?? .zero
+        }
+
+        let direction = centerline[1] - centerline[0]
+        let length = simd_length(direction)
+        guard length > 0.0001 else {
+            return centerline[1]
+        }
+
+        let normalizedDirection = direction / length
+        let perpendicular = SIMD2<Float>(
+            -normalizedDirection.y,
+            normalizedDirection.x
+        )
+
+        return centerline[1]
+            + normalizedDirection * 3
+            + perpendicular * 3
+    }
+
     /// Builds the top-down geometry for a positioned road.
     ///
     /// RoadSegment uses local X for the cross-section and local Z for the
