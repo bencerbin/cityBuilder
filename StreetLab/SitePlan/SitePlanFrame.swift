@@ -12,12 +12,13 @@ struct SitePlanFrame: Equatable {
     init(
         site: SiteScene,
         canvasSize: CGSize,
-        padding: CGFloat = 24
+        padding: CGFloat = 24,
+        viewport: PlanViewport? = nil
     ) {
         let projection = SitePlanProjection.make(from: site)
         self.projection = projection
         self.boundary = site.boundary
-        self.viewport = PlanViewport(
+        self.viewport = viewport ?? PlanViewport(
             bounds: projection.bounds,
             canvasSize: canvasSize,
             padding: padding

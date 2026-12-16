@@ -32,9 +32,9 @@ struct RoadSegment: Identifiable, Codable, Equatable {
         id: UUID = UUID(),
         position: SIMD2<Float> = .zero,
         rotation: Float = 0,
-        length: Float = 28,
+        length: Float = StreetLayout.defaultRoad.length,
         elevation: Float = 0,
-        crossSection: StreetLayout = UrbanScene.demo.street
+        crossSection: StreetLayout = .defaultRoad
     ) {
         self.id = id
         self.position = position

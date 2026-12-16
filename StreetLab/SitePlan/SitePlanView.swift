@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 
 /// SwiftUI presentation of the canonical SiteScene as a top-down plan.
@@ -10,30 +11,64 @@ struct SitePlanView: View {
     @State private var dragSession: SitePlanDragSession?
     @State private var rotationSession: SitePlanRotationSession?
     @State private var boundaryResizeSession: SiteBoundaryResizeSession?
+    @State private var roadConstructionSession: RoadConstructionSession?
+    @State private var roadConstructionGestureActive = false
+    @State private var interactionMode: SitePlanInteractionMode = .select
+    @State private var gestureViewport: PlanViewport?
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 12) {
                 GeometryReader { geometry in
-                    Canvas { context, size in
-                        let frame = SitePlanFrame(
-                            site: sceneStore.proposedScene,
-                            canvasSize: size
-                        )
-                        SitePlanRenderer.draw(
-                            frame,
-                            selection: sceneStore.selection,
-                            in: &context
-                        )
+                    ZStack(alignment: .topLeading) {
+                        Canvas { context, size in
+                            let frame = SitePlanFrame(
+                                site: sceneStore.proposedScene,
+                                canvasSize: size,
+                                viewport: gestureViewport
+                            )
+                            SitePlanRenderer.draw(
+                                frame,
+                                selection: interactionMode == .select
+                                    ? sceneStore.selection
+                                    : nil,
+                                roadConstructionSession: roadConstructionSession,
+                                in: &context
+                            )
+                        }
+
+                        if interactionMode == .drawRoad {
+                            roadConstructionOverlay
+                        }
                     }
                     .contentShape(Rectangle())
                     .gesture(
                         DragGesture(minimumDistance: 0, coordinateSpace: .local)
                             .onChanged { value in
-                                let frame = SitePlanFrame(
-                                    site: sceneStore.proposedScene,
-                                    canvasSize: geometry.size
-                                )
+                                let frame: SitePlanFrame
+                                if let gestureViewport {
+                                    frame = SitePlanFrame(
+                                        site: sceneStore.proposedScene,
+                                        canvasSize: geometry.size,
+                                        viewport: gestureViewport
+                                    )
+                                } else {
+                                    let initialFrame = SitePlanFrame(
+                                        site: sceneStore.proposedScene,
+                                        canvasSize: geometry.size
+                                    )
+                                    gestureViewport = initialFrame.viewport
+                                    frame = initialFrame
+                                }
+
+                                if interactionMode == .drawRoad {
+                                    updateRoadConstruction(
+                                        from: value.startLocation,
+                                        to: value.location,
+                                        in: frame
+                                    )
+                                    return
+                                }
 
                                 if dragSession == nil {
                                     if boundaryResizeSession == nil,
@@ -118,10 +153,17 @@ struct SitePlanView: View {
                                 updateDrag(dragSession, at: value.location)
                             }
                             .onEnded { _ in
+                                if interactionMode == .drawRoad {
+                                    gestureViewport = nil
+                                    roadConstructionGestureActive = false
+                                    return
+                                }
+
                                 sceneStore.endHistoryTransaction()
                                 dragSession = nil
                                 rotationSession = nil
                                 boundaryResizeSession = nil
+                                gestureViewport = nil
                             }
                     )
                 }
@@ -129,7 +171,8 @@ struct SitePlanView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 18))
                 .frame(minHeight: 420)
 
-                if let selectedRoadID {
+                if interactionMode.allowsRoadEditor,
+                   let selectedRoadID {
                     RoadEditorView(
                         sceneStore: sceneStore,
                         roadID: selectedRoadID
@@ -146,6 +189,7 @@ struct SitePlanView: View {
                         systemImage: "road.lanes"
                     )
                     Spacer()
+                    drawRoadModeButton
                     viewingScaleControls
                     Text("Plan view")
                         .foregroundStyle(.secondary)
@@ -156,6 +200,123 @@ struct SitePlanView: View {
             .navigationTitle("Site Plan")
         }
         .frame(minWidth: 600, minHeight: 500)
+    }
+
+    @ViewBuilder
+    private var roadConstructionOverlay: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Draw Road", systemImage: "pencil.and.ruler")
+                .font(.headline)
+
+            if let session = roadConstructionSession {
+                let resolution = RoadConstructionSolver.resolve(
+                    startPoint: session.startPoint,
+                    endPoint: session.currentPoint,
+                    minimumLength: session.minimumLength
+                )
+
+                HStack(spacing: 12) {
+                    Text("Length \(measurement(resolution?.length))")
+                    Text("Rotation \(angle(resolution?.rotation))")
+                }
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+
+                HStack(spacing: 8) {
+                    Button("Commit") {
+                        commitRoadConstruction()
+                    }
+                    .disabled(!session.canCommit)
+
+                    Button("Cancel") {
+                        cancelRoadConstruction()
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            } else {
+                Text("Drag to preview a road, then release and press Commit")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(12)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .padding(12)
+    }
+
+    private var drawRoadModeButton: some View {
+        Button {
+            if interactionMode == .drawRoad {
+                cancelRoadConstruction()
+                interactionMode = .select
+            } else {
+                sceneStore.selection = nil
+                interactionMode = .drawRoad
+            }
+        } label: {
+            Label(
+                interactionMode == .drawRoad ? "Done" : "Draw Road",
+                systemImage: interactionMode == .drawRoad
+                    ? "xmark"
+                    : "pencil.and.ruler"
+            )
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.small)
+        .accessibilityLabel(
+            interactionMode == .drawRoad
+                ? "Exit draw road mode"
+                : "Enter draw road mode"
+        )
+    }
+
+    private func updateRoadConstruction(
+        from startScreenPoint: CGPoint,
+        to currentScreenPoint: CGPoint,
+        in frame: SitePlanFrame
+    ) {
+        guard roadConstructionGestureActive || roadConstructionSession == nil else {
+            return
+        }
+
+        let startPoint = frame.viewport.worldPoint(from: startScreenPoint)
+        let currentPoint = frame.viewport.worldPoint(from: currentScreenPoint)
+        var session = roadConstructionSession ?? RoadConstructionSession(
+            startPoint: startPoint
+        )
+        session.updateCurrentPoint(currentPoint)
+        roadConstructionSession = session
+        roadConstructionGestureActive = true
+    }
+
+    private func commitRoadConstruction() {
+        guard
+            let road = roadConstructionSession?.preview,
+            sceneStore.addRoad(road) != nil
+        else {
+            return
+        }
+
+        sceneStore.selection = .road(road.id)
+        roadConstructionSession = nil
+        roadConstructionGestureActive = false
+    }
+
+    private func cancelRoadConstruction() {
+        roadConstructionSession = nil
+        roadConstructionGestureActive = false
+        gestureViewport = nil
+    }
+
+    private func measurement(_ value: Float?) -> String {
+        guard let value else { return "—" }
+        return String(format: "%.1f m", value)
+    }
+
+    private func angle(_ value: Float?) -> String {
+        guard let value else { return "—" }
+        return String(format: "%.1f°", value * 180 / .pi)
     }
 
     private var viewingScaleControls: some View {
@@ -186,6 +347,8 @@ struct SitePlanView: View {
     }
 
     private var selectedRoadID: UUID? {
+        guard interactionMode.allowsRoadEditor else { return nil }
+
         switch sceneStore.selection {
         case .road(let roadID), .roadStrip(let roadID, _, _):
             return roadID
@@ -328,6 +491,7 @@ private enum SitePlanRenderer {
     static func draw(
         _ frame: SitePlanFrame,
         selection: SiteSelection?,
+        roadConstructionSession: RoadConstructionSession?,
         in context: inout GraphicsContext
     ) {
         let projection = frame.projection
@@ -356,6 +520,14 @@ private enum SitePlanRenderer {
             )
         }
 
+        if let roadConstructionSession {
+            drawRoadConstructionPreview(
+                roadConstructionSession,
+                in: &context,
+                viewport: viewport
+            )
+        }
+
         for object in projection.objects {
             drawObject(
                 object,
@@ -377,6 +549,49 @@ private enum SitePlanRenderer {
             in: &context,
             viewport: viewport
         )
+    }
+
+    private static func drawRoadConstructionPreview(
+        _ session: RoadConstructionSession,
+        in context: inout GraphicsContext,
+        viewport: PlanViewport
+    ) {
+        if let road = session.preview {
+            var previewContext = context
+            previewContext.opacity = 0.52
+            drawRoad(
+                RoadPlanGeometry.make(from: road),
+                in: &previewContext,
+                viewport: viewport,
+                size: viewport.canvasSize
+            )
+        }
+
+        let start = viewport.screenPoint(for: session.startPoint)
+        let current = viewport.screenPoint(for: session.currentPoint)
+        let radius: CGFloat = 7
+
+        var guide = Path()
+        guide.move(to: start)
+        guide.addLine(to: current)
+        context.stroke(
+            guide,
+            with: .color(.accentColor.opacity(0.9)),
+            style: StrokeStyle(lineWidth: 2, dash: [6, 4])
+        )
+
+        for point in [start, current] {
+            let handle = Path(
+                ellipseIn: CGRect(
+                    x: point.x - radius,
+                    y: point.y - radius,
+                    width: radius * 2,
+                    height: radius * 2
+                )
+            )
+            context.fill(handle, with: .color(.accentColor))
+            context.stroke(handle, with: .color(.white), lineWidth: 1)
+        }
     }
 
     private static func drawTerrain(

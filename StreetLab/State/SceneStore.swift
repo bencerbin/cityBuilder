@@ -172,6 +172,24 @@ final class SceneStore: ObservableObject {
     }
 
     @discardableResult
+    func addRoad(_ road: RoadSegment) -> UUID? {
+        guard
+            RoadConstructionSolver.validationError(for: road) == nil,
+            !proposedScene.roads.contains(where: { $0.id == road.id })
+        else {
+            return nil
+        }
+
+        let before = proposedScene
+        var siteScene = proposedScene
+        siteScene.roads.append(road)
+        siteScene.synchronizeEmbeddedStreet()
+        proposedScene = siteScene
+        recordHistoryIfNeeded(label: "Add road", before: before)
+        return road.id
+    }
+
+    @discardableResult
     func moveRoad(id: UUID, to position: SIMD2<Float>) -> Bool {
         guard position.x.isFinite, position.y.isFinite else { return false }
 

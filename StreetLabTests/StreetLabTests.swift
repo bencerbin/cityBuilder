@@ -732,6 +732,189 @@ final class RoadRotationSolverTests: XCTestCase {
     }
 }
 
+final class RoadConstructionSolverTests: XCTestCase {
+    func testResolveStraightRoadFromStartAndEndPoints() {
+        let result = RoadConstructionSolver.resolve(
+            startPoint: [1, 2],
+            endPoint: [11, 2]
+        )
+
+        XCTAssertEqual(result?.startPoint, [1, 2])
+        XCTAssertEqual(result?.endPoint, [11, 2])
+        XCTAssertEqual(result?.position, [6, 2])
+        XCTAssertEqual(result?.length ?? 0, 10, accuracy: 0.0001)
+        XCTAssertEqual(result?.rotation ?? 0, .pi / 2, accuracy: 0.0001)
+    }
+
+    func testResolveRejectsNonFinitePoints() {
+        XCTAssertEqual(
+            RoadConstructionSolver.validationError(
+                startPoint: [.infinity, 0],
+                endPoint: [1, 1]
+            ),
+            .nonFinitePoint
+        )
+        XCTAssertNil(
+            RoadConstructionSolver.resolve(
+                startPoint: [.infinity, 0],
+                endPoint: [1, 1]
+            )
+        )
+    }
+
+    func testResolveRejectsRoadBelowMinimumLength() {
+        let error = RoadConstructionSolver.validationError(
+            startPoint: .zero,
+            endPoint: [0.25, 0],
+            minimumLength: 1
+        )
+
+        guard case .tooShort(let actual, let minimum) = error else {
+            return XCTFail("Expected too-short validation")
+        }
+
+        XCTAssertEqual(actual, 0.25, accuracy: 0.0001)
+        XCTAssertEqual(minimum, 1, accuracy: 0.0001)
+        XCTAssertNil(
+            RoadConstructionSolver.resolve(
+                startPoint: .zero,
+                endPoint: [0.25, 0],
+                minimumLength: 1
+            )
+        )
+    }
+
+    func testMakeRoadRejectsNonFiniteElevation() {
+        XCTAssertEqual(
+            RoadConstructionSolver.validationError(
+                for: RoadSegment(elevation: .infinity)
+            ),
+            .nonFiniteElevation
+        )
+        XCTAssertNil(
+            RoadConstructionSolver.makeRoad(
+                startPoint: .zero,
+                endPoint: [0, 10],
+                elevation: .nan
+            )
+        )
+    }
+
+    func testMakeRoadPreservesStableIDElevationAndCrossSection() {
+        let id = UUID()
+        let crossSection = StreetLayout(
+            length: 20,
+            negativeX: StreetSideLayout(
+                vehicleLaneWidth: 3,
+                bikeLaneWidth: 1,
+                parkingWidth: 2,
+                sidewalkWidth: 3
+            ),
+            positiveX: StreetSideLayout(
+                vehicleLaneWidth: 2,
+                bikeLaneWidth: 0,
+                parkingWidth: 1,
+                sidewalkWidth: 2
+            )
+        )
+
+        let road = RoadConstructionSolver.makeRoad(
+            id: id,
+            startPoint: [-4, 3],
+            endPoint: [4, 3],
+            elevation: 0.75,
+            crossSection: crossSection
+        )
+
+        XCTAssertEqual(road?.id, id)
+        XCTAssertEqual(road?.elevation, 0.75)
+        XCTAssertEqual(road?.crossSection, crossSection)
+        XCTAssertEqual(road?.length ?? 0, 8, accuracy: 0.0001)
+    }
+
+    func testConstructionDefaultsAreSharedWithDemoRoad() {
+        XCTAssertEqual(RoadConstructionDefaults.defaultCrossSection, .defaultRoad)
+        XCTAssertEqual(UrbanScene.demo.street, .defaultRoad)
+    }
+}
+
+@MainActor
+final class RoadConstructionSessionTests: XCTestCase {
+    func testSessionStartsInvalidAndProducesPreviewAfterUpdate() {
+        let id = UUID()
+        var session = RoadConstructionSession(
+            id: id,
+            startPoint: [2, 4]
+        )
+
+        XCTAssertFalse(session.canCommit)
+        XCTAssertNotNil(session.validationError)
+
+        session.updateCurrentPoint([2, 14])
+
+        XCTAssertTrue(session.canCommit)
+        XCTAssertEqual(session.preview?.id, id)
+        XCTAssertEqual(session.preview?.position, [2, 9])
+        XCTAssertEqual(session.preview?.length ?? 0, 10, accuracy: 0.0001)
+        XCTAssertEqual(session.preview?.rotation ?? 0, 0, accuracy: 0.0001)
+    }
+
+    func testSessionTracksRepeatedPointerUpdates() {
+        var session = RoadConstructionSession(startPoint: [0, 0])
+
+        session.updateCurrentPoint([0, 4])
+        XCTAssertEqual(session.preview?.length ?? 0, 4, accuracy: 0.0001)
+
+        session.updateCurrentPoint([0, 12])
+        XCTAssertEqual(session.preview?.length ?? 0, 12, accuracy: 0.0001)
+        XCTAssertEqual(session.preview?.position, [0, 6])
+    }
+
+    func testSessionDoesNotMutateSceneStore() {
+        let store = SceneStore(scene: UrbanScene.demo)
+        let original = store.proposedScene
+        var session = RoadConstructionSession(startPoint: .zero)
+
+        session.updateCurrentPoint([0, 10])
+
+        XCTAssertNotNil(session.preview)
+        XCTAssertEqual(store.proposedScene, original)
+        XCTAssertFalse(store.canUndo)
+    }
+}
+
+final class SitePlanRoadConstructionTests: XCTestCase {
+    func testCanvasPointsConvertToWorldPointsBeforePreviewResolution() {
+        let viewport = PlanViewport(
+            bounds: PlanBounds(minX: -20, maxX: 20, minZ: -20, maxZ: 20),
+            canvasSize: CGSize(width: 400, height: 400),
+            padding: 0
+        )
+        let startWorld: SIMD2<Float> = [-8, 3]
+        let endWorld: SIMD2<Float> = [8, 3]
+        var session = RoadConstructionSession(
+            startPoint: viewport.worldPoint(
+                from: viewport.screenPoint(for: startWorld)
+            )
+        )
+
+        session.updateCurrentPoint(
+            viewport.worldPoint(from: viewport.screenPoint(for: endWorld))
+        )
+
+        XCTAssertEqual(session.preview?.position, [0, 3])
+        XCTAssertEqual(session.preview?.length ?? 0, 16, accuracy: 0.0001)
+        XCTAssertEqual(session.preview?.rotation ?? 0, .pi / 2, accuracy: 0.0001)
+    }
+
+    func testDrawRoadModeIsExplicitAndDoesNotChangeSelectionMode() {
+        XCTAssertEqual(SitePlanInteractionMode.select, .select)
+        XCTAssertNotEqual(SitePlanInteractionMode.select, .drawRoad)
+        XCTAssertTrue(SitePlanInteractionMode.select.allowsRoadEditor)
+        XCTAssertFalse(SitePlanInteractionMode.drawRoad.allowsRoadEditor)
+    }
+}
+
 final class SitePlanRotationInteractionTests: XCTestCase {
     func testRotationSessionResolvesPointerMovementAroundRoadCenter() {
         let roadID = UUID()
@@ -1219,6 +1402,43 @@ final class SitePlanInteractionGeometryTests: XCTestCase {
             - largeFrame.viewport.screenPoint(for: [0, 0]).x
 
         XCTAssertLessThan(largeWidth, smallWidth)
+    }
+
+    func testFrameCanFreezeViewportWhileProjectedGeometryChanges() {
+        let object = UrbanObject(
+            kind: .building,
+            position: [0, 0, 0],
+            size: [4, 4, 4],
+            color: .warmBuilding
+        )
+        let initialSite = SiteScene(
+            urbanScene: UrbanScene(
+                street: UrbanScene.demo.street,
+                objects: [object]
+            )
+        )
+        let initialFrame = SitePlanFrame(
+            site: initialSite,
+            canvasSize: CGSize(width: 500, height: 500)
+        )
+
+        var movedSite = initialSite
+        movedSite.objects[0].position = [100, 0, 100]
+        let movedFrame = SitePlanFrame(
+            site: movedSite,
+            canvasSize: CGSize(width: 500, height: 500),
+            viewport: initialFrame.viewport
+        )
+
+        XCTAssertNotEqual(
+            movedFrame.projection.bounds,
+            initialFrame.projection.bounds
+        )
+        XCTAssertEqual(movedFrame.viewport, initialFrame.viewport)
+        XCTAssertEqual(
+            movedFrame.viewport.screenPoint(for: [0, 0]),
+            initialFrame.viewport.screenPoint(for: [0, 0])
+        )
     }
 
     func testHitTesterFindsObjectFromScreenPoint() {
@@ -2119,6 +2339,47 @@ final class SceneStoreTests: XCTestCase {
         XCTAssertEqual(store.road(with: road.id)?.length, originalLength)
         XCTAssertFalse(store.canUndo)
     }
+
+    func testAddingRoadMutatesProposedSceneOnlyAndSupportsUndoRedo() {
+        let store = SceneStore(scene: UrbanScene.demo)
+        let original = store.proposedScene
+        let road = RoadConstructionSolver.makeRoad(
+            startPoint: [-5, 0],
+            endPoint: [5, 0]
+        )!
+
+        XCTAssertEqual(store.addRoad(road), road.id)
+        XCTAssertTrue(store.proposedScene.roads.contains(road))
+        XCTAssertEqual(
+            store.proposedScene.urbanScene.street,
+            store.proposedScene.street
+        )
+        XCTAssertEqual(store.originalScene, original)
+        XCTAssertTrue(store.canUndo)
+
+        XCTAssertTrue(store.undo())
+        XCTAssertEqual(store.proposedScene, original)
+        XCTAssertTrue(store.redo())
+        XCTAssertTrue(store.proposedScene.roads.contains(road))
+    }
+
+    func testAddingDuplicateOrInvalidRoadDoesNothing() {
+        let store = SceneStore(scene: UrbanScene.demo)
+        let existing = store.proposedScene.roads[0]
+        let duplicate = RoadSegment(
+            id: existing.id,
+            position: [50, 50],
+            length: 10,
+            crossSection: .defaultRoad
+        )
+
+        XCTAssertNil(store.addRoad(duplicate))
+        XCTAssertFalse(store.canUndo)
+
+        let invalid = RoadSegment(length: 0.25, crossSection: .defaultRoad)
+        XCTAssertNil(store.addRoad(invalid))
+        XCTAssertFalse(store.canUndo)
+    }
 }
 
 final class AssetCatalogTests: XCTestCase {
@@ -2137,6 +2398,73 @@ final class AssetCatalogTests: XCTestCase {
         XCTAssertNotNil(AssetCatalog.definition(withID: "building.warm"))
         XCTAssertNotNil(AssetCatalog.definition(withID: "building.warm.midrise"))
         XCTAssertNotNil(AssetCatalog.definition(withID: "building.apartment.block"))
+    }
+}
+
+@MainActor
+final class RoadConstructionIntegrationTests: XCTestCase {
+    func testConstructedRoadFlowsIntoPlanProjectionAndRealityKit() {
+        let store = SceneStore(scene: UrbanScene.demo)
+        let road = RoadConstructionSolver.makeRoad(
+            startPoint: [-6, 4],
+            endPoint: [6, 4],
+            elevation: 0.5
+        )!
+
+        XCTAssertEqual(store.addRoad(road), road.id)
+
+        let projection = SitePlanProjection.make(from: store.proposedScene)
+        guard let projectedRoad = projection.roads.first(where: { $0.roadID == road.id }) else {
+            return XCTFail("Expected the constructed road in the site-plan projection")
+        }
+
+        let direction = projectedRoad.centerline[1] - projectedRoad.centerline[0]
+        XCTAssertEqual(direction.x, road.length, accuracy: 0.0001)
+        XCTAssertEqual(direction.y, 0, accuracy: 0.0001)
+
+        let root = StreetSceneBuilder().makeScene(from: store.proposedScene)
+        guard let entity = root.findEntity(named: "Road-\(road.id.uuidString)") else {
+            return XCTFail("Expected the constructed road in the RealityKit scene")
+        }
+
+        XCTAssertEqual(
+            entity.position,
+            [road.position.x, road.elevation, road.position.y]
+        )
+        XCTAssertEqual(entity.children.count, road.crossSection.segments.count)
+    }
+
+    func testCanvasPreviewCommitIsOneUndoableCanonicalEdit() {
+        let store = SceneStore(scene: UrbanScene.demo)
+        let frame = SitePlanFrame(
+            site: store.proposedScene,
+            canvasSize: CGSize(width: 800, height: 600)
+        )
+        let startWorld: SIMD2<Float> = [-6, 4]
+        let endWorld: SIMD2<Float> = [6, 4]
+        var session = RoadConstructionSession(
+            startPoint: frame.viewport.worldPoint(
+                from: frame.viewport.screenPoint(for: startWorld)
+            )
+        )
+        session.updateCurrentPoint(
+            frame.viewport.worldPoint(
+                from: frame.viewport.screenPoint(for: endWorld)
+            )
+        )
+
+        guard let road = session.preview else {
+            return XCTFail("Expected a valid road preview")
+        }
+
+        XCTAssertEqual(store.addRoad(road), road.id)
+        XCTAssertTrue(store.proposedScene.roads.contains(road))
+        XCTAssertTrue(store.canUndo)
+
+        XCTAssertTrue(store.undo())
+        XCTAssertFalse(store.proposedScene.roads.contains(road))
+        XCTAssertTrue(store.redo())
+        XCTAssertTrue(store.proposedScene.roads.contains(road))
     }
 }
 

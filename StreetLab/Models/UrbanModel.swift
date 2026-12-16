@@ -8,13 +8,7 @@ struct UrbanScene: Codable, Equatable {
     var objects: [UrbanObject]
 
     static let demo = UrbanScene(
-        street: StreetLayout(
-            length: 28,
-            vehicleLaneWidth: 3.2,
-            parkingWidth: 2.4,
-            bikeLaneWidth: 1.8,
-            sidewalkWidth: 3.0
-        ),
+        street: .defaultRoad,
         objects: [
             UrbanObject(id: DemoObjectIDs.warmBuilding, kind: .building, position: SIMD3(-8.0, 3.0, -8.0), size: SIMD3(8.0, 6.0, 8.0), color: .warmBuilding),
             UrbanObject(id: DemoObjectIDs.coolBuilding, kind: .building, position: SIMD3(8.0, 4.0, -8.0), size: SIMD3(8.0, 8.0, 8.0), color: .coolBuilding),
@@ -228,6 +222,19 @@ struct StreetLayout: Codable, Equatable {
         try container.encode(negativeX, forKey: .negativeX)
         try container.encode(positiveX, forKey: .positiveX)
     }
+}
+
+extension StreetLayout {
+    /// Shared straight-road default used by construction previews and the
+    /// legacy demo scene. Future tools can replace this with a user-selected
+    /// template without changing the road construction model.
+    static let defaultRoad = StreetLayout(
+        length: 28,
+        vehicleLaneWidth: 3.2,
+        parkingWidth: 2.4,
+        bikeLaneWidth: 1.8,
+        sidewalkWidth: 3.0
+    )
 }
 
 enum UrbanObjectKind: String, Codable, Equatable {
