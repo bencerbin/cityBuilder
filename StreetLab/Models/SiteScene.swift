@@ -45,6 +45,39 @@ struct RoadSegment: Identifiable, Codable, Equatable {
     }
 }
 
+/// A named plan-space connection point.
+///
+/// RoadNetwork will own these nodes once topology is introduced. Defining the
+/// value type now lets snapping support named intersection points without
+/// coupling the solver to a renderer or to SceneStore.
+struct RoadNode: Identifiable, Codable, Equatable {
+    let id: UUID
+    var name: String
+    var position: SIMD2<Float>
+
+    init(
+        id: UUID = UUID(),
+        name: String,
+        position: SIMD2<Float>
+    ) {
+        self.id = id
+        self.name = name
+        self.position = position
+    }
+
+    init(
+        id: UUID = UUID(),
+        position: SIMD2<Float>,
+        drawingOrder: Int
+    ) {
+        self.init(
+            id: id,
+            name: "Node \(max(1, drawingOrder))",
+            position: position
+        )
+    }
+}
+
 /// Canonical document for one bounded urban site.
 ///
 /// The embedded UrbanScene is a compatibility payload during this migration.

@@ -838,6 +838,151 @@ final class RoadConstructionSolverTests: XCTestCase {
     }
 }
 
+final class RoadSnapSolverTests: XCTestCase {
+    private let viewport = PlanViewport(
+        bounds: PlanBounds(minX: -10, maxX: 10, minZ: -10, maxZ: 10),
+        canvasSize: CGSize(width: 200, height: 200),
+        padding: 0
+    )
+
+    func testEndpointWithinThresholdSnapsToRoadEndpoint() {
+        let road = RoadSegment(position: .zero, length: 20)
+
+        let candidate = RoadSnapSolver.resolve(
+            pointer: [0, 11],
+            roads: [road],
+            viewport: viewport
+        )
+
+        XCTAssertEqual(
+            candidate?.target,
+            .roadEndpoint(road.id, .positive)
+        )
+        XCTAssertEqual(candidate?.position, [0, 10])
+        XCTAssertEqual(candidate?.label, "Connect to Road 1")
+    }
+
+    func testPointerOutsideThresholdDoesNotSnap() {
+        let road = RoadSegment(position: .zero, length: 20)
+
+        XCTAssertNil(
+            RoadSnapSolver.resolve(
+                pointer: [0, 13],
+                roads: [road],
+                viewport: viewport
+            )
+        )
+    }
+
+    func testInteriorPointerSnapsToExistingRoadCenterline() {
+        let road = RoadSegment(position: .zero, length: 20)
+
+        let candidate = RoadSnapSolver.resolve(
+            pointer: [1, 0],
+            roads: [road],
+            viewport: viewport
+        )
+
+        XCTAssertEqual(candidate?.target, .roadCenterline(road.id))
+        XCTAssertEqual(candidate?.position, [0, 0])
+    }
+
+    func testScreenRelativeThresholdChangesWithViewportScale() {
+        let road = RoadSegment(position: .zero, length: 20)
+        let zoomedOutViewport = PlanViewport(
+            bounds: PlanBounds(minX: -20, maxX: 20, minZ: -20, maxZ: 20),
+            canvasSize: CGSize(width: 200, height: 200),
+            padding: 0
+        )
+
+        let worldPointer: SIMD2<Float> = [3, 0]
+        XCTAssertNil(
+            RoadSnapSolver.resolve(
+                pointer: worldPointer,
+                roads: [road],
+                viewport: viewport
+            )
+        )
+        XCTAssertNotNil(
+            RoadSnapSolver.resolve(
+                pointer: worldPointer,
+                roads: [road],
+                viewport: zoomedOutViewport
+            )
+        )
+    }
+
+    func testIntersectionNodeTakesPriorityOverNearbyRoadEndpoint() {
+        let road = RoadSegment(position: .zero, length: 20)
+        let node = RoadNode(
+            name: "Node 1",
+            position: [0, 10]
+        )
+
+        let candidate = RoadSnapSolver.resolve(
+            pointer: [0, 10],
+            roads: [road],
+            nodes: [node],
+            viewport: viewport
+        )
+
+        XCTAssertEqual(candidate?.target, .node(node.id))
+        XCTAssertEqual(candidate?.label, "Connect to Node 1")
+        XCTAssertNil(candidate?.roadID)
+        XCTAssertEqual(candidate?.nodeID, node.id)
+    }
+
+    func testActiveSnapUsesExitThresholdToPreventJitter() {
+        let road = RoadSegment(position: .zero, length: 20)
+        let initial = RoadSnapSolver.resolve(
+            pointer: [0, 10],
+            roads: [road],
+            viewport: viewport
+        )!
+
+        let stillSnapped = RoadSnapSolver.resolve(
+            pointer: [0, 13],
+            roads: [road],
+            viewport: viewport,
+            activeCandidate: initial
+        )
+        XCTAssertEqual(stillSnapped?.target, initial.target)
+
+        XCTAssertNil(
+            RoadSnapSolver.resolve(
+                pointer: [0, 14],
+                roads: [road],
+                viewport: viewport,
+                activeCandidate: initial
+            )
+        )
+    }
+
+    func testPreviewKeepsRawPointerSeparateFromSnappedPoint() {
+        let road = RoadSegment(position: .zero, length: 20)
+        let candidate = RoadSnapSolver.resolve(
+            pointer: [0, 10],
+            roads: [road],
+            viewport: viewport
+        )!
+        var session = RoadConstructionSession(startPoint: .zero)
+
+        session.updateCurrentPoint([0, 11], snappedTo: candidate)
+
+        XCTAssertEqual(session.rawCurrentPoint, [0, 11])
+        XCTAssertEqual(session.currentPoint, [0, 10])
+        XCTAssertEqual(session.snapCandidate, candidate)
+    }
+
+    func testNodesCanReceiveStableDrawingOrderNames() {
+        let first = RoadNode(position: .zero, drawingOrder: 1)
+        let second = RoadNode(position: [1, 1], drawingOrder: 2)
+
+        XCTAssertEqual(first.name, "Node 1")
+        XCTAssertEqual(second.name, "Node 2")
+    }
+}
+
 @MainActor
 final class RoadConstructionSessionTests: XCTestCase {
     func testSessionStartsInvalidAndProducesPreviewAfterUpdate() {

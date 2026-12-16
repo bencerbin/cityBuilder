@@ -71,6 +71,14 @@ struct PlanViewport: Equatable {
         )
     }
 
+    /// Converts a screen-space distance into the equivalent plan-space
+    /// distance. Interaction thresholds should use this instead of a fixed
+    /// metre value so snapping feels consistent at every zoom level.
+    func worldDistance(forScreenDistance distance: CGFloat) -> Float {
+        guard distance.isFinite else { return 0 }
+        return Float(max(0, distance) / layoutMetrics.scale)
+    }
+
     private var layoutMetrics: LayoutMetrics {
         let safeWidth = max(CGFloat(bounds.width), 0.001)
         let safeDepth = max(CGFloat(bounds.depth), 0.001)

@@ -222,6 +222,12 @@ struct SitePlanView: View {
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
 
+                if let candidate = session.snapCandidate ?? session.startSnapCandidate {
+                    Label(candidate.label, systemImage: "link")
+                        .font(.caption)
+                        .foregroundStyle(.green)
+                }
+
                 HStack(spacing: 8) {
                     Button("Commit") {
                         commitRoadConstruction()
@@ -282,10 +288,28 @@ struct SitePlanView: View {
 
         let startPoint = frame.viewport.worldPoint(from: startScreenPoint)
         let currentPoint = frame.viewport.worldPoint(from: currentScreenPoint)
-        var session = roadConstructionSession ?? RoadConstructionSession(
-            startPoint: startPoint
+        let roads = sceneStore.proposedScene.roads
+        let startCandidate = RoadSnapSolver.resolve(
+            pointer: startPoint,
+            roads: roads,
+            nodes: [],
+            viewport: frame.viewport
         )
-        session.updateCurrentPoint(currentPoint)
+        var session = roadConstructionSession ?? RoadConstructionSession(
+            rawStartPoint: startPoint,
+            snappedTo: startCandidate
+        )
+        let currentCandidate = RoadSnapSolver.resolve(
+            pointer: currentPoint,
+            roads: roads,
+            nodes: [],
+            viewport: frame.viewport,
+            activeCandidate: session.snapCandidate
+        )
+        session.updateCurrentPoint(
+            currentPoint,
+            snappedTo: currentCandidate
+        )
         roadConstructionSession = session
         roadConstructionGestureActive = true
     }
@@ -569,6 +593,7 @@ private enum SitePlanRenderer {
 
         let start = viewport.screenPoint(for: session.startPoint)
         let current = viewport.screenPoint(for: session.currentPoint)
+        let rawCurrent = viewport.screenPoint(for: session.rawCurrentPoint)
         let radius: CGFloat = 7
 
         var guide = Path()
@@ -579,6 +604,34 @@ private enum SitePlanRenderer {
             with: .color(.accentColor.opacity(0.9)),
             style: StrokeStyle(lineWidth: 2, dash: [6, 4])
         )
+
+        if session.snapCandidate != nil {
+            let snapRadius: CGFloat = 12
+            let snapIndicator = Path(
+                ellipseIn: CGRect(
+                    x: current.x - snapRadius,
+                    y: current.y - snapRadius,
+                    width: snapRadius * 2,
+                    height: snapRadius * 2
+                )
+            )
+            context.stroke(
+                snapIndicator,
+                with: .color(.green),
+                lineWidth: 3
+            )
+
+            if rawCurrent != current {
+                var snapGuide = Path()
+                snapGuide.move(to: rawCurrent)
+                snapGuide.addLine(to: current)
+                context.stroke(
+                    snapGuide,
+                    with: .color(.green.opacity(0.8)),
+                    style: StrokeStyle(lineWidth: 1, dash: [3, 3])
+                )
+            }
+        }
 
         for point in [start, current] {
             let handle = Path(

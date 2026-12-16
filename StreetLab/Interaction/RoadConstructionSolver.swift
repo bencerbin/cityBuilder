@@ -127,8 +127,12 @@ enum RoadConstructionSolver {
 /// It can produce a preview without changing SceneStore.
 struct RoadConstructionSession: Equatable {
     let id: UUID
+    let rawStartPoint: SIMD2<Float>
     let startPoint: SIMD2<Float>
+    let startSnapCandidate: RoadSnapCandidate?
+    var rawCurrentPoint: SIMD2<Float>
     var currentPoint: SIMD2<Float>
+    var snapCandidate: RoadSnapCandidate?
     var elevation: Float
     var crossSection: StreetLayout
     let minimumLength: Float
@@ -141,15 +145,50 @@ struct RoadConstructionSession: Equatable {
         minimumLength: Float = RoadConstructionDefaults.minimumLength
     ) {
         self.id = id
+        self.rawStartPoint = startPoint
         self.startPoint = startPoint
+        self.startSnapCandidate = nil
+        self.rawCurrentPoint = startPoint
         self.currentPoint = startPoint
+        self.snapCandidate = nil
+        self.elevation = elevation
+        self.crossSection = crossSection
+        self.minimumLength = minimumLength
+    }
+
+    init(
+        id: UUID = UUID(),
+        rawStartPoint: SIMD2<Float>,
+        snappedTo startSnapCandidate: RoadSnapCandidate?,
+        elevation: Float = 0,
+        crossSection: StreetLayout = RoadConstructionDefaults.defaultCrossSection,
+        minimumLength: Float = RoadConstructionDefaults.minimumLength
+    ) {
+        self.id = id
+        self.rawStartPoint = rawStartPoint
+        self.startPoint = startSnapCandidate?.position ?? rawStartPoint
+        self.startSnapCandidate = startSnapCandidate
+        self.rawCurrentPoint = rawStartPoint
+        self.currentPoint = rawStartPoint
+        self.snapCandidate = nil
         self.elevation = elevation
         self.crossSection = crossSection
         self.minimumLength = minimumLength
     }
 
     mutating func updateCurrentPoint(_ point: SIMD2<Float>) {
+        rawCurrentPoint = point
         currentPoint = point
+        snapCandidate = nil
+    }
+
+    mutating func updateCurrentPoint(
+        _ rawPoint: SIMD2<Float>,
+        snappedTo candidate: RoadSnapCandidate?
+    ) {
+        rawCurrentPoint = rawPoint
+        currentPoint = candidate?.position ?? rawPoint
+        snapCandidate = candidate
     }
 
     var validationError: RoadConstructionValidationError? {
