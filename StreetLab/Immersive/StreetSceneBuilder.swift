@@ -20,7 +20,7 @@ struct StreetSceneBuilder {
         root.name = "StreetLabScene"
 
         addBasePlate(to: root, boundary: site.boundary)
-        addRoads(to: root, roads: site.roads)
+        addNetwork(to: root, site: site)
         site.urbanSceneProjection.objects.forEach { add($0, to: root) }
         addSelectionSurface(to: root, boundary: site.boundary)
 
@@ -131,6 +131,32 @@ struct StreetSceneBuilder {
             )
         )
         root.addChild(surface)
+    }
+
+    func replaceRoads(in root: Entity, site: SiteScene) {
+        root.findEntity(named: "Roads")?.removeFromParent()
+        addNetwork(to: root, site: site)
+    }
+
+    private func addNetwork(to root: Entity, site: SiteScene) {
+        let surface = JunctionSurface(site)
+        addRoads(to: root, roads: surface.pieces)
+        guard let parent = root.findEntity(named: "Roads") else { return }
+        for walk in [false,true] {
+            let points = surface.faces.filter { $0.sidewalk == walk }.flatMap { $0.points.reversed() }
+            guard !points.isEmpty else { continue }
+            var mesh = MeshDescriptor()
+            mesh.positions = MeshBuffers.Positions(points.map {
+                SIMD3<Float>($0.x, walk ? 0.09 : -0.04, $0.y)
+            })
+            mesh.primitives = .triangles(points.indices.map { UInt32($0) })
+            do {
+                let entity = ModelEntity(mesh: try MeshResource.generate(from: [mesh]),
+                    materials: [material(walk ? .sidewalk : .road)])
+                entity.name = walk ? "JunctionSidewalks" : "JunctionPavement"
+                parent.addChild(entity)
+            } catch { assertionFailure("Junction mesh: \(error)") }
+        }
     }
 
     private func addRoads(to root: Entity, roads: [RoadSegment]) {

@@ -7,6 +7,8 @@ import simd
 /// It converts the canonical site into geometry that a Canvas renderer or a
 /// future plan editor can consume without rebuilding the source model.
 struct SitePlanProjection: Equatable {
+    let network: RoadNetwork
+    let surface: JunctionSurface
     let siteID: UUID
     let name: String
     let boundary: [SIMD2<Float>]
@@ -21,13 +23,14 @@ struct SitePlanProjection: Equatable {
         let boundary = site.boundary.points
         let terrain = site.terrain.elevationPoints
 
-        var boundPoints = boundary
+        var boundPoints = boundary + site.roadNetwork.nodes.map(\.position)
         boundPoints.append(contentsOf: roads.flatMap(\.outerPolygon))
         boundPoints.append(contentsOf: roads.map(\.rotationHandlePoint))
         boundPoints.append(contentsOf: objects.flatMap(\.footprint))
         boundPoints.append(contentsOf: terrain.map(\.position))
 
         return SitePlanProjection(
+            network: site.roadNetwork, surface: JunctionSurface(site),
             siteID: site.id,
             name: site.name,
             boundary: boundary,

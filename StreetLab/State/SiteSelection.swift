@@ -5,5 +5,6 @@ import Foundation
 enum SiteSelection: Equatable {
     case object(UUID)
     case road(UUID)
+    case node(UUID)
     case roadStrip(UUID, StreetSectionSide, StreetSectionKind)
 }

@@ -53,6 +53,7 @@ struct RoadSegment: Identifiable, Codable, Equatable {
 struct RoadNode: Identifiable, Codable, Equatable {
     let id: UUID
     var name: String
+    var continuousSidewalks = true
     var position: SIMD2<Float>
 
     init(
@@ -88,6 +89,12 @@ struct SiteScene: Codable, Equatable, Identifiable {
     var name: String
     var boundary: SiteBoundary
     var roads: [RoadSegment]
+    // Absent in documents saved before node editing.
+    private var network: RoadNetwork?
+    var roadNetwork: RoadNetwork {
+        get { network ?? RoadNetwork() }
+        set { network = newValue }
+    }
     var terrain: TerrainModel
     var urbanScene: UrbanScene
 

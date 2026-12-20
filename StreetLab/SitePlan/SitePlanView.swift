@@ -11,8 +11,9 @@ struct SitePlanView: View {
     @State private var dragSession: SitePlanDragSession?
     @State private var rotationSession: SitePlanRotationSession?
     @State private var boundaryResizeSession: SiteBoundaryResizeSession?
-    @State private var roadConstructionSession: RoadConstructionSession?
-    @State private var roadConstructionGestureActive = false
+    @State private var startNode: UUID?
+    @State private var previewPoint: SIMD2<Float>?
+    @State private var message: String?
     @State private var interactionMode: SitePlanInteractionMode = .select
     @State private var gestureViewport: PlanViewport?
 
@@ -32,14 +33,12 @@ struct SitePlanView: View {
                                 selection: interactionMode == .select
                                     ? sceneStore.selection
                                     : nil,
-                                roadConstructionSession: roadConstructionSession,
+                                startNode: startNode, previewPoint: previewPoint,
                                 in: &context
                             )
                         }
 
-                        if interactionMode == .drawRoad {
-                            roadConstructionOverlay
-                        }
+
                     }
                     .contentShape(Rectangle())
                     .gesture(
@@ -61,12 +60,21 @@ struct SitePlanView: View {
                                     frame = initialFrame
                                 }
 
-                                if interactionMode == .drawRoad {
-                                    updateRoadConstruction(
-                                        from: value.startLocation,
-                                        to: value.location,
-                                        in: frame
-                                    )
+                                if interactionMode != .select {
+                                    updateNetwork(value, viewport: frame.viewport, ended: false)
+                                    return
+                                }
+
+                                // A zero-distance drag is also our tap
+                                // recognizer. Wait for a very small movement
+                                // before starting any canonical mutation.
+                                // The tap path below selects without moving.
+                                if dragSession == nil,
+                                   rotationSession == nil,
+                                   boundaryResizeSession == nil,
+                                   !SitePlanGesturePolicy.hasPassedManipulationThreshold(
+                                       value.translation
+                                   ) {
                                     return
                                 }
 
@@ -152,11 +160,30 @@ struct SitePlanView: View {
                                 guard let dragSession else { return }
                                 updateDrag(dragSession, at: value.location)
                             }
-                            .onEnded { _ in
-                                if interactionMode == .drawRoad {
+                            .onEnded { value in
+                                if interactionMode != .select {
+                                    if let gestureViewport {
+                                        updateNetwork(value, viewport: gestureViewport, ended: true)
+                                    }
                                     gestureViewport = nil
-                                    roadConstructionGestureActive = false
                                     return
+                                }
+
+                                if dragSession == nil,
+                                   rotationSession == nil,
+                                   boundaryResizeSession == nil,
+                                   !SitePlanGesturePolicy.hasPassedManipulationThreshold(
+                                       value.translation
+                                   ) {
+                                    let frame = SitePlanFrame(
+                                        site: sceneStore.proposedScene,
+                                        canvasSize: geometry.size,
+                                        viewport: gestureViewport
+                                    )
+                                    selectPlanItem(
+                                        at: value.startLocation,
+                                        in: frame
+                                    )
                                 }
 
                                 sceneStore.endHistoryTransaction()
@@ -169,30 +196,28 @@ struct SitePlanView: View {
                 }
                 .background(Color.black.opacity(0.08))
                 .clipShape(RoundedRectangle(cornerRadius: 18))
-                .frame(minHeight: 420)
+                .frame(minHeight: 240)
 
+                networkControls.font(.caption)
                 if interactionMode.allowsRoadEditor,
+                   dragSession == nil,
+                   rotationSession == nil,
+                   boundaryResizeSession == nil,
                    let selectedRoadID {
-                    RoadEditorView(
-                        sceneStore: sceneStore,
-                        roadID: selectedRoadID
-                    )
+                    ScrollView {
+                        RoadEditorView(sceneStore: sceneStore, roadID: selectedRoadID)
+                    }
+                    .frame(maxHeight: 190)
                 }
 
                 HStack(spacing: 16) {
-                    Label(
-                        "\(sceneStore.proposedScene.objects.count) objects",
-                        systemImage: "cube"
-                    )
-                    Label(
-                        "\(sceneStore.proposedScene.roads.count) roads",
-                        systemImage: "road.lanes"
-                    )
+                    Button("Select") { changeMode(.select) }
+                    Button("Add Node") { changeMode(.addNode) }
+                        .tint(interactionMode == .addNode ? Color.accentColor : .secondary)
+                    Button("Connect Nodes") { changeMode(.drawRoad) }
+                        .tint(interactionMode == .drawRoad ? Color.accentColor : .secondary)
                     Spacer()
-                    drawRoadModeButton
                     viewingScaleControls
-                    Text("Plan view")
-                        .foregroundStyle(.secondary)
                 }
                 .font(.caption)
             }
@@ -203,144 +228,130 @@ struct SitePlanView: View {
     }
 
     @ViewBuilder
-    private var roadConstructionOverlay: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label("Draw Road", systemImage: "pencil.and.ruler")
-                .font(.headline)
-
-            if let session = roadConstructionSession {
-                let resolution = RoadConstructionSolver.resolve(
-                    startPoint: session.startPoint,
-                    endPoint: session.currentPoint,
-                    minimumLength: session.minimumLength
-                )
-
-                HStack(spacing: 12) {
-                    Text("Length \(measurement(resolution?.length))")
-                    Text("Rotation \(angle(resolution?.rotation))")
-                }
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-
-                if let candidate = session.snapCandidate ?? session.startSnapCandidate {
-                    Label(candidate.label, systemImage: "link")
-                        .font(.caption)
-                        .foregroundStyle(.green)
-                }
-
-                HStack(spacing: 8) {
-                    Button("Commit") {
-                        commitRoadConstruction()
-                    }
-                    .disabled(!session.canCommit)
-
-                    Button("Cancel") {
-                        cancelRoadConstruction()
-                    }
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            } else {
-                Text("Drag to preview a road, then release and press Commit")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+    private var networkControls: some View {
+        let site = sceneStore.proposedScene
+        let net = site.roadNetwork
+        if interactionMode != .select {
+            HStack {
+                Text(message ?? (interactionMode == .addNode
+                    ? "Tap the site, a road or a crossing to place a node."
+                    : startNode == nil ? "Tap two nodes or drag between them." : "Choose the destination node."))
+                Spacer()
+                Button("Cancel") { changeMode(.select) }
             }
+        } else if case .node(let id) = sceneStore.selection, let node = net.node(id) {
+            let links = net.links(id)
+            let surface = JunctionSurface(site)
+            VStack(alignment: .leading) {
+                HStack {
+                    Text(node.name).bold()
+                    Text(surface.types[id] ?? "")
+                    Text("\(links.count) roads · \(links.reduce(0) { $0 + ($1.interior ? 2 : 1) }) arms")
+                    Spacer()
+                    Button("Connect") { changeMode(.drawRoad); startNode = id }
+                    Button("Delete", role: .destructive) { sceneStore.disconnect(id) }
+                }
+                if surface.unsupported.contains(id) {
+                    Text("Insufficient space or unsupported angle. Showing untrimmed roads.").foregroundStyle(.orange)
+                }
+                if links.filter(\.interior).count > 1 {
+                    Text("Crossing fixed by two through roads.")
+                } else if links.contains(where: \.interior) {
+                    Text("Drag along the through road.")
+                }
+                ScrollView(.horizontal) {
+                    HStack {
+                        if surface.faces.contains(where: { $0.node == id }) {
+                            Toggle("Join sidewalks", isOn: Binding(
+                                get: { node.continuousSidewalks },
+                                set: { sceneStore.setSidewalks($0, at: id) }))
+                            Button("Reset corners") { sceneStore.setSidewalks(true, at: id) }
+                        }
+                        ForEach(links, id: \.roadID) { link in
+                            if let i = site.roads.firstIndex(where: { $0.id == link.roadID }) {
+                                Button("Disconnect road \(i+1)") { sceneStore.disconnect(id, road: link.roadID) }
+                            }
+                        }
+                    }
+                }
+            }
+            .controlSize(.small)
         }
-        .padding(12)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
-        .padding(12)
     }
 
-    private var drawRoadModeButton: some View {
-        Button {
-            if interactionMode == .drawRoad {
-                cancelRoadConstruction()
-                interactionMode = .select
-            } else {
-                sceneStore.selection = nil
-                interactionMode = .drawRoad
-            }
-        } label: {
-            Label(
-                interactionMode == .drawRoad ? "Done" : "Draw Road",
-                systemImage: interactionMode == .drawRoad
-                    ? "xmark"
-                    : "pencil.and.ruler"
-            )
-        }
-        .buttonStyle(.borderedProminent)
-        .controlSize(.small)
-        .accessibilityLabel(
-            interactionMode == .drawRoad
-                ? "Exit draw road mode"
-                : "Enter draw road mode"
-        )
+    private func changeMode(_ mode: SitePlanInteractionMode) {
+        startNode = nil
+        previewPoint = nil
+        message = nil
+        sceneStore.selection = nil
+        interactionMode = mode
     }
 
-    private func updateRoadConstruction(
-        from startScreenPoint: CGPoint,
-        to currentScreenPoint: CGPoint,
+    private func nearest(_ point: CGPoint, _ viewport: PlanViewport) -> RoadNode? {
+        let p = viewport.worldPoint(from: point)
+        let radius = viewport.worldDistance(forScreenDistance: 18)
+        return sceneStore.proposedScene.roadNetwork.nodes.filter {
+            simd_distance($0.position,p) <= radius
+        }.min { simd_distance($0.position,p) < simd_distance($1.position,p) }
+    }
+
+    private func updateNetwork(_ value: DragGesture.Value, viewport: PlanViewport, ended: Bool) {
+        let site = sceneStore.proposedScene
+        let p = viewport.worldPoint(from: value.location)
+        if interactionMode == .addNode {
+            previewPoint = site.nodeTarget(p, radius: viewport.worldDistance(forScreenDistance: 14))
+            if ended {
+                if let point = previewPoint, let id = sceneStore.placeNode(point) {
+                    changeMode(.select)
+                    sceneStore.selection = .node(id)
+                } else { message = "Choose a point inside the site." }
+            }
+            return
+        }
+        if let id = startNode, site.roadNetwork.node(id) == nil { startNode = nil }
+        let hit = nearest(value.location, viewport)
+        let origin = nearest(value.startLocation, viewport)
+        if startNode == nil {
+            startNode = origin?.id
+            if startNode != nil { message = nil }
+        }
+        previewPoint = hit?.position ?? p
+        guard ended else { return }
+        previewPoint = nil
+        guard let startNode, let hit else {
+            message = "Choose an existing node."
+            return
+        }
+        if hit.id == startNode { message = "Choose the destination node."; return }
+        guard sceneStore.connectNodes(startNode, hit.id) != nil else {
+            message = "Road is too short or overlaps an existing road."
+            return
+        }
+        changeMode(.select)
+        sceneStore.selection = .node(hit.id)
+    }
+
+    private func selectPlanItem(
+        at screenPoint: CGPoint,
         in frame: SitePlanFrame
     ) {
-        guard roadConstructionGestureActive || roadConstructionSession == nil else {
-            return
+        switch PlanHitTester.hitTest(
+            screenPoint: screenPoint,
+            in: frame,
+            selection: sceneStore.selection
+        ) {
+        case .node(let id): sceneStore.selection = .node(id)
+        case .object(let objectID):
+            sceneStore.selection = .object(objectID)
+        case .road(let roadID):
+            sceneStore.selection = .road(roadID)
+        case .roadStrip(let roadID, let side, let kind):
+            sceneStore.selection = .roadStrip(roadID, side, kind)
+        case .roadEnd(let roadID, _), .roadRotation(let roadID):
+            sceneStore.selection = .road(roadID)
+        case .empty:
+            sceneStore.selection = nil
         }
-
-        let startPoint = frame.viewport.worldPoint(from: startScreenPoint)
-        let currentPoint = frame.viewport.worldPoint(from: currentScreenPoint)
-        let roads = sceneStore.proposedScene.roads
-        let startCandidate = RoadSnapSolver.resolve(
-            pointer: startPoint,
-            roads: roads,
-            nodes: [],
-            viewport: frame.viewport
-        )
-        var session = roadConstructionSession ?? RoadConstructionSession(
-            rawStartPoint: startPoint,
-            snappedTo: startCandidate
-        )
-        let currentCandidate = RoadSnapSolver.resolve(
-            pointer: currentPoint,
-            roads: roads,
-            nodes: [],
-            viewport: frame.viewport,
-            activeCandidate: session.snapCandidate
-        )
-        session.updateCurrentPoint(
-            currentPoint,
-            snappedTo: currentCandidate
-        )
-        roadConstructionSession = session
-        roadConstructionGestureActive = true
-    }
-
-    private func commitRoadConstruction() {
-        guard
-            let road = roadConstructionSession?.preview,
-            sceneStore.addRoad(road) != nil
-        else {
-            return
-        }
-
-        sceneStore.selection = .road(road.id)
-        roadConstructionSession = nil
-        roadConstructionGestureActive = false
-    }
-
-    private func cancelRoadConstruction() {
-        roadConstructionSession = nil
-        roadConstructionGestureActive = false
-        gestureViewport = nil
-    }
-
-    private func measurement(_ value: Float?) -> String {
-        guard let value else { return "—" }
-        return String(format: "%.1f m", value)
-    }
-
-    private func angle(_ value: Float?) -> String {
-        guard let value else { return "—" }
-        return String(format: "%.1f°", value * 180 / .pi)
     }
 
     private var viewingScaleControls: some View {
@@ -376,7 +387,7 @@ struct SitePlanView: View {
         switch sceneStore.selection {
         case .road(let roadID), .roadStrip(let roadID, _, _):
             return roadID
-        case .object, .none:
+        case .node, .object, .none:
             return nil
         }
     }
@@ -393,6 +404,12 @@ struct SitePlanView: View {
         let startWorldPoint = frame.viewport.worldPoint(from: screenPoint)
 
         switch hit {
+        case .node(let id):
+            guard let node = sceneStore.proposedScene.roadNetwork.node(id) else { return nil }
+            sceneStore.selection = .node(id)
+            sceneStore.beginHistoryTransaction("Move node")
+            return SitePlanDragSession(target: .node(id), viewport: frame.viewport,
+                startWorldPoint: startWorldPoint, initialObjectPosition: nil, initialRoadPosition: node.position)
         case .object(let objectID):
             guard let object = sceneStore.object(with: objectID) else {
                 sceneStore.selection = nil
@@ -473,6 +490,8 @@ struct SitePlanView: View {
         let delta = worldPoint - session.startWorldPoint
 
         switch session.target {
+        case .node(let id):
+            if let start = session.initialRoadPosition { sceneStore.moveNode(id, to: start + delta) }
         case .object(let objectID):
             guard let initialPosition = session.initialObjectPosition else { return }
             sceneStore.moveObject(
@@ -515,7 +534,7 @@ private enum SitePlanRenderer {
     static func draw(
         _ frame: SitePlanFrame,
         selection: SiteSelection?,
-        roadConstructionSession: RoadConstructionSession?,
+        startNode: UUID?, previewPoint: SIMD2<Float>?,
         in context: inout GraphicsContext
     ) {
         let projection = frame.projection
@@ -535,21 +554,18 @@ private enum SitePlanRenderer {
             size: size
         )
 
-        for road in projection.roads {
+        for piece in projection.surface.pieces {
             drawRoad(
-                road,
+                RoadPlanGeometry.make(from: piece),
                 in: &context,
                 viewport: viewport,
                 size: size
             )
         }
 
-        if let roadConstructionSession {
-            drawRoadConstructionPreview(
-                roadConstructionSession,
-                in: &context,
-                viewport: viewport
-            )
+        for face in projection.surface.faces {
+            let path = polygonPath(face.points, viewport: viewport, size: size)
+            context.fill(path, with: .color(face.sidewalk ? .yellow : .gray))
         }
 
         for object in projection.objects {
@@ -573,77 +589,23 @@ private enum SitePlanRenderer {
             in: &context,
             viewport: viewport
         )
-    }
-
-    private static func drawRoadConstructionPreview(
-        _ session: RoadConstructionSession,
-        in context: inout GraphicsContext,
-        viewport: PlanViewport
-    ) {
-        if let road = session.preview {
-            var previewContext = context
-            previewContext.opacity = 0.52
-            drawRoad(
-                RoadPlanGeometry.make(from: road),
-                in: &previewContext,
-                viewport: viewport,
-                size: viewport.canvasSize
-            )
-        }
-
-        let start = viewport.screenPoint(for: session.startPoint)
-        let current = viewport.screenPoint(for: session.currentPoint)
-        let rawCurrent = viewport.screenPoint(for: session.rawCurrentPoint)
-        let radius: CGFloat = 7
-
-        var guide = Path()
-        guide.move(to: start)
-        guide.addLine(to: current)
-        context.stroke(
-            guide,
-            with: .color(.accentColor.opacity(0.9)),
-            style: StrokeStyle(lineWidth: 2, dash: [6, 4])
-        )
-
-        if session.snapCandidate != nil {
-            let snapRadius: CGFloat = 12
-            let snapIndicator = Path(
-                ellipseIn: CGRect(
-                    x: current.x - snapRadius,
-                    y: current.y - snapRadius,
-                    width: snapRadius * 2,
-                    height: snapRadius * 2
-                )
-            )
-            context.stroke(
-                snapIndicator,
-                with: .color(.green),
-                lineWidth: 3
-            )
-
-            if rawCurrent != current {
-                var snapGuide = Path()
-                snapGuide.move(to: rawCurrent)
-                snapGuide.addLine(to: current)
-                context.stroke(
-                    snapGuide,
-                    with: .color(.green.opacity(0.8)),
-                    style: StrokeStyle(lineWidth: 1, dash: [3, 3])
-                )
+        if let previewPoint {
+            let end = viewport.screenPoint(for: previewPoint)
+            if let startNode, let start = projection.network.node(startNode) {
+                var line = Path()
+                line.move(to: viewport.screenPoint(for: start.position))
+                line.addLine(to: end)
+                context.stroke(line, with: .color(.green), style: StrokeStyle(lineWidth: 3, dash: [6,4]))
             }
+            context.stroke(Path(ellipseIn: CGRect(x: end.x-12,y: end.y-12,width: 24,height: 24)),
+                with: .color(.green), lineWidth: 2)
         }
-
-        for point in [start, current] {
-            let handle = Path(
-                ellipseIn: CGRect(
-                    x: point.x - radius,
-                    y: point.y - radius,
-                    width: radius * 2,
-                    height: radius * 2
-                )
-            )
-            context.fill(handle, with: .color(.accentColor))
-            context.stroke(handle, with: .color(.white), lineWidth: 1)
+        for node in projection.network.nodes {
+            let p = viewport.screenPoint(for: node.position)
+            let active = selection == .node(node.id) || startNode == node.id
+            let circle = Path(ellipseIn: CGRect(x: p.x-8,y: p.y-8,width: 16,height: 16))
+            context.fill(circle, with: .color(active ? .orange : projection.network.links(node.id).isEmpty ? .black : .blue))
+            context.stroke(circle, with: .color(.white), lineWidth: active ? 3 : 1.5)
         }
     }
 
@@ -783,6 +745,12 @@ private enum SitePlanRenderer {
         guard let selection else { return }
 
         switch selection {
+        case .node(let id):
+            for link in projection.network.links(id) {
+                if let road = projection.roads.first(where: { $0.roadID == link.roadID }) {
+                    drawSelectedRoad(road, in: &context, viewport: viewport, size: size)
+                }
+            }
         case .object(let objectID):
             guard let object = projection.objects.first(where: { $0.id == objectID }) else {
                 return
@@ -842,6 +810,7 @@ private enum SitePlanRenderer {
         }
 
         if let roadID = selectedRoadID(from: selection),
+           !projection.network.connected(roadID),
            let road = projection.roads.first(where: { $0.roadID == roadID }) {
             drawRoadResizeHandles(
                 for: road,
@@ -940,7 +909,7 @@ private enum SitePlanRenderer {
         switch selection {
         case .road(let roadID), .roadStrip(let roadID, _, _):
             return roadID
-        case .object, .none:
+        case .node, .object, .none:
             return nil
         }
     }

@@ -71,6 +71,7 @@ final class SceneStore: ObservableObject {
     func undo() -> Bool {
         guard let scene = history.undo() else { return false }
         proposedScene = scene
+        if case .node(let id) = selection, scene.roadNetwork.node(id) == nil { selection = nil }
         refreshHistoryState()
         return true
     }
@@ -79,6 +80,7 @@ final class SceneStore: ObservableObject {
     func redo() -> Bool {
         guard let scene = history.redo() else { return false }
         proposedScene = scene
+        if case .node(let id) = selection, scene.roadNetwork.node(id) == nil { selection = nil }
         refreshHistoryState()
         return true
     }
@@ -277,6 +279,60 @@ final class SceneStore: ObservableObject {
         recordHistory(label: label, before: before, after: proposedScene)
     }
 
+    @discardableResult
+    private func editNetwork(_ label: String, _ edit: (inout SiteScene) -> Void) -> Bool {
+        let before = proposedScene
+        var next = before
+        edit(&next)
+        guard next != before else { return false }
+        proposedScene = next
+        recordHistoryIfNeeded(label: label, before: before)
+        return true
+    }
+
+    func placeNode(_ point: SIMD2<Float>) -> UUID? {
+        var result: UUID?
+        editNetwork("Place node") { result = $0.insertNode(point) }
+        return result
+    }
+
+    func connectNodes(_ start: UUID, _ end: UUID) -> UUID? {
+        var result: UUID?
+        editNetwork("Connect nodes") { result = $0.connect(start, end) }
+        return result
+    }
+
+    func moveNode(_ id: UUID, to point: SIMD2<Float>) {
+        editNetwork("Move node") { _ = $0.reposition(id, to: point) }
+    }
+
+    func disconnect(_ id: UUID, road: UUID? = nil) {
+        editNetwork(road == nil ? "Delete node" : "Disconnect road") { site in
+            site.roadNetwork.attachments.removeAll {
+                $0.nodeID == id && (road == nil || $0.roadID == road)
+            }
+            if road == nil { site.roadNetwork.nodes.removeAll { $0.id == id } }
+        }
+        if road == nil { selection = nil }
+    }
+
+    func deleteRoad(_ id: UUID) {
+        editNetwork("Delete road") { site in
+            site.roads.removeAll { $0.id == id }
+            site.roadNetwork.attachments.removeAll { $0.roadID == id }
+            site.synchronizeEmbeddedStreet()
+        }
+        selection = nil
+    }
+
+    func setSidewalks(_ enabled: Bool, at id: UUID) {
+        editNetwork("Change junction corners") { site in
+            if let i = site.roadNetwork.nodes.firstIndex(where: { $0.id == id }) {
+                site.roadNetwork.nodes[i].continuousSidewalks = enabled
+            }
+        }
+    }
+
     private func mutateRoad(
         id: UUID,
         label: String,
@@ -289,6 +345,11 @@ final class SceneStore: ObservableObject {
         let before = proposedScene
         var siteScene = proposedScene
         mutation(&siteScene.roads[index])
+        let old = before.roads[index], new = siteScene.roads[index]
+        if before.roadNetwork.connected(id),
+           old.position != new.position || old.rotation != new.rotation || old.length != new.length {
+            return false
+        }
 
         guard siteScene.roads != before.roads else { return false }
 

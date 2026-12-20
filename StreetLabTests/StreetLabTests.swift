@@ -3,6 +3,138 @@ import RealityKit
 import CoreGraphics
 @testable import StreetLab
 
+@MainActor
+final class NodeRoadTests: XCTestCase {
+    func testLegacyAndBoundedPlacement() throws {
+        let site = UrbanScene.demo.embeddedAsSiteScene()
+        let data = try JSONEncoder().encode(site)
+        var restored = try JSONDecoder().decode(SiteScene.self, from: data)
+        XCTAssertEqual(restored.roadNetwork, RoadNetwork())
+        XCTAssertNil(restored.insertNode([.infinity, 0]))
+        XCTAssertNil(restored.insertNode([site.boundary.bounds.maxX + 2,0]))
+        XCTAssertEqual(restored,site)
+    }
+
+    func testSlideKeepsBranchConnectedAndPreservesFarEnd() throws {
+        let main = RoadSegment(length: 80)
+        var site = SiteScene(roads: [main])
+        let joint = try XCTUnwrap(site.insertNode(.zero))
+        let far = try XCTUnwrap(site.insertNode([30,0]))
+        _ = try XCTUnwrap(site.connect(joint,far))
+        XCTAssertTrue(site.reposition(joint,to: [4,10]))
+        XCTAssertEqual(site.roadNetwork.node(joint)?.position,[0,10])
+        XCTAssertEqual(site.roads[0],main)
+        XCTAssertLessThan(simd_distance(site.roads[1].point(0),[0,10]),0.001)
+        XCTAssertLessThan(simd_distance(site.roads[1].point(1),[30,0]),0.001)
+    }
+
+    func testShortApproachRetainsBothRoads() throws {
+        var site = SiteScene(roads: [RoadSegment(length: 80)])
+        let joint = try XCTUnwrap(site.insertNode(.zero))
+        let far = try XCTUnwrap(site.insertNode([2,0]))
+        _ = try XCTUnwrap(site.connect(joint,far))
+        let surface = JunctionSurface(site)
+        XCTAssertTrue(surface.unsupported.contains(joint))
+        XCTAssertEqual(surface.pieces,site.roads)
+    }
+    private func empty() -> SceneStore {
+        SceneStore(siteScene: SiteScene(urbanScene: UrbanScene(street: .defaultRoad, objects: [])))
+    }
+
+    func testConnectionHistoryAndIdentity() throws {
+        let store = empty()
+        let a = try XCTUnwrap(store.placeNode([-25,0]))
+        let b = try XCTUnwrap(store.placeNode([25,0]))
+        XCTAssertEqual(store.placeNode([-25,0]), a)
+        let before = store.proposedScene
+        let id = try XCTUnwrap(store.connectNodes(a,b))
+        let after = store.proposedScene
+        XCTAssertEqual(after.roadNetwork.attachments.count, 2)
+        XCTAssertNil(store.connectNodes(b,a))
+        XCTAssertNil(store.connectNodes(a,a))
+        XCTAssertNil(store.connectNodes(UUID(),a))
+        XCTAssertFalse(store.rotateRoad(id: id, to: 0))
+        XCTAssertTrue(store.undo())
+        XCTAssertEqual(store.proposedScene,before)
+        XCTAssertTrue(store.redo())
+        XCTAssertEqual(store.proposedScene,after)
+        XCTAssertEqual(try JSONDecoder().decode(SiteScene.self, from: JSONEncoder().encode(after)),after)
+        store.deleteRoad(id)
+        XCTAssertTrue(store.proposedScene.roadNetwork.attachments.isEmpty)
+        XCTAssertEqual(store.proposedScene.roadNetwork.nodes.count,2)
+    }
+
+    func testBranchThroughPlanAndRealityKit() throws {
+        let road = RoadSegment(length: 80)
+        let store = SceneStore(siteScene: SiteScene(roads: [road]))
+        let point = try XCTUnwrap(store.proposedScene.nodeTarget([0.2,0], radius: 1))
+        XCTAssertEqual(point,.zero)
+        let a = try XCTUnwrap(store.placeNode(point))
+        let b = try XCTUnwrap(store.placeNode([40,0]))
+        let branch = try XCTUnwrap(store.connectNodes(a,b))
+        let site = store.proposedScene
+        let frame = SitePlanFrame(site: site, canvasSize: CGSize(width: 800,height: 600))
+        XCTAssertEqual(PlanHitTester.hitTest(screenPoint: frame.viewport.screenPoint(for: point), in: frame),.node(a))
+        let surface = frame.projection.surface
+        XCTAssertEqual(surface.types[a],"Three-way")
+        XCTAssertEqual(surface.pieces.count,3)
+        XCTAssertTrue(surface.faces.contains(where: \.sidewalk))
+        XCTAssertEqual(site.roads.first,road)
+        let root = StreetSceneBuilder().makeScene(from: site)
+        XCTAssertNotNil(root.findEntity(named: "JunctionPavement"))
+        XCTAssertNotNil(root.findEntity(named: "JunctionSidewalks"))
+        store.setSidewalks(false, at: a)
+        XCTAssertFalse(JunctionSurface(store.proposedScene).faces.contains(where: \.sidewalk))
+        StreetSceneBuilder().replaceRoads(in: root, site: store.proposedScene)
+        XCTAssertNil(root.findEntity(named: "JunctionSidewalks"))
+        XCTAssertNotNil(root.findEntity(named: "JunctionPavement"))
+        store.disconnect(a, road: branch)
+        XCTAssertTrue(JunctionSurface(store.proposedScene).faces.isEmpty)
+        StreetSceneBuilder().replaceRoads(in: root, site: store.proposedScene)
+        XCTAssertNil(root.findEntity(named: "JunctionPavement"))
+        XCTAssertEqual(root.findEntity(named: "Roads")?.children.count, 2)
+        XCTAssertEqual(store.proposedScene.roads,site.roads)
+        store.disconnect(a)
+        XCTAssertNil(store.proposedScene.roadNetwork.node(a))
+        XCTAssertTrue(store.undo())
+        XCTAssertNotNil(store.proposedScene.roadNetwork.node(a))
+    }
+
+    func testExactCrossingAndLockedMovement() throws {
+        let store = SceneStore(siteScene: SiteScene(roads: [
+            RoadSegment(length: 80), RoadSegment(rotation: .pi/2,length: 80)
+        ]))
+        let p = try XCTUnwrap(store.proposedScene.nodeTarget([0.3,0.2],radius: 1))
+        XCTAssertEqual(p,.zero)
+        let id = try XCTUnwrap(store.placeNode(p))
+        let site = store.proposedScene
+        let surface = JunctionSurface(site)
+        XCTAssertEqual(surface.types[id],"Four-way")
+        XCTAssertEqual(surface.pieces.count,4)
+        XCTAssertFalse(surface.faces.isEmpty)
+        store.moveNode(id,to: [3,3])
+        XCTAssertEqual(store.proposedScene,site)
+    }
+
+    func testDragAndCollapse() throws {
+        let store = empty()
+        let a = try XCTUnwrap(store.placeNode(.zero))
+        let b = try XCTUnwrap(store.placeNode([20,0]))
+        let id = try XCTUnwrap(store.connectNodes(a,b))
+        let original = store.proposedScene
+        store.moveNode(b,to: [0.2,0])
+        XCTAssertEqual(store.proposedScene,original)
+        store.beginHistoryTransaction("Move node")
+        for i in 1...10 { store.moveNode(b,to: [20,Float(i)]) }
+        store.endHistoryTransaction()
+        let road = try XCTUnwrap(store.road(with: id))
+        XCTAssertLessThan(simd_distance(road.point(0),.zero),0.0001)
+        XCTAssertLessThan(simd_distance(road.point(1),[20,10]),0.0001)
+        XCTAssertTrue(store.undo())
+        XCTAssertEqual(store.proposedScene,original)
+    }
+}
+
 final class StreetLayoutTests: XCTestCase {
     func testTotalWidthIsSumOfBothStreetSides() {
         let layout = StreetLayout(
@@ -209,12 +341,12 @@ final class SiteBoundaryTests: XCTestCase {
 
         XCTAssertEqual(
             site.boundary.contentBounds,
-            SiteBounds(minX: -2, maxX: 4, minZ: -5, maxZ: 6)
+            SiteBounds(minX: -4, maxX: 4, minZ: -5, maxZ: 6)
         )
         XCTAssertEqual(site.boundary.margin, 5)
         XCTAssertEqual(
             site.boundary.bounds,
-            SiteBounds(minX: -7, maxX: 9, minZ: -10, maxZ: 11)
+            SiteBounds(minX: -9, maxX: 9, minZ: -10, maxZ: 11)
         )
         XCTAssertEqual(site.boundary.points.count, 4)
     }
@@ -1543,10 +1675,11 @@ final class SitePlanInteractionGeometryTests: XCTestCase {
 
         let smallWidth = smallFrame.viewport.screenPoint(for: [10, 0]).x
             - smallFrame.viewport.screenPoint(for: [0, 0]).x
-        let largeWidth = largeFrame.viewport.screenPoint(for: [100, 0]).x
+        let largeWidth = largeFrame.viewport.screenPoint(for: [10, 0]).x
             - largeFrame.viewport.screenPoint(for: [0, 0]).x
 
-        XCTAssertLessThan(largeWidth, smallWidth)
+        XCTAssertGreaterThan(smallWidth, 0)
+        XCTAssertEqual(largeWidth, smallWidth / 10, accuracy: 0.0001)
     }
 
     func testFrameCanFreezeViewportWhileProjectedGeometryChanges() {
@@ -1702,6 +1835,42 @@ final class SitePlanInteractionGeometryTests: XCTestCase {
         XCTAssertEqual(
             PlanHitTester.hitTest(screenPoint: screenPoint, in: frame),
             .empty
+        )
+    }
+}
+
+final class SitePlanGesturePolicyTests: XCTestCase {
+    func testSmallPointerMovementRemainsASelectionTap() {
+        XCTAssertFalse(
+            SitePlanGesturePolicy.hasPassedManipulationThreshold(
+                CGSize(width: 2.9, height: 0)
+            )
+        )
+        XCTAssertFalse(
+            SitePlanGesturePolicy.hasPassedManipulationThreshold(
+                CGSize(width: 0, height: 2.9)
+            )
+        )
+    }
+
+    func testThreePointMovementStartsManipulation() {
+        XCTAssertTrue(
+            SitePlanGesturePolicy.hasPassedManipulationThreshold(
+                CGSize(width: 3, height: 0)
+            )
+        )
+        XCTAssertTrue(
+            SitePlanGesturePolicy.hasPassedManipulationThreshold(
+                CGSize(width: 0, height: -3)
+            )
+        )
+    }
+
+    func testNonFiniteMovementNeverStartsManipulation() {
+        XCTAssertFalse(
+            SitePlanGesturePolicy.hasPassedManipulationThreshold(
+                CGSize(width: CGFloat.infinity, height: 0)
+            )
         )
     }
 }
@@ -2049,6 +2218,11 @@ final class ScaleGizmoIntegrationTests: XCTestCase {
             objectRotation: 0
         )
 
+        // Widening X alone leaves the smallest dimension at four metres.
+        XCTAssertEqual(xPositive.position.x, 4.32, accuracy: 0.0001)
+        AxisGizmoBuilder.updateScaleHandles(
+            in: gizmo, objectSize: [8, 8, 8], objectRotation: 0
+        )
         XCTAssertEqual(xPositive.position.x, 4.64, accuracy: 0.0001)
     }
 
@@ -2696,7 +2870,7 @@ final class StreetSceneBuilderTests: XCTestCase {
         XCTAssertEqual(roadEntity.children.count, road.crossSection.segments.count)
     }
 
-    func testReplacingCanonicalRoadsLeavesObjectEntitiesUntouched() {
+    func testReplacingCanonicalRoadsLeavesObjectEntitiesUntouched() throws {
         let object = UrbanScene.demo.objects[0]
         let originalRoad = RoadSegment(id: UUID(), length: 28)
         let site = SiteScene(
@@ -2712,11 +2886,20 @@ final class StreetSceneBuilderTests: XCTestCase {
             crossSection: originalRoad.crossSection
         )
 
+        let roadName = "Road-\(originalRoad.id.uuidString)"
+        let objectName = "\(object.kind.rawValue)-\(object.id.uuidString)"
+        let oldLayer = try XCTUnwrap(root.findEntity(named: "Roads"))
+        let oldRoad = try XCTUnwrap(oldLayer.findEntity(named: roadName))
+        let originalObject = try XCTUnwrap(root.findEntity(named: objectName))
+
         builder.replaceRoads(in: root, roads: [updatedRoad])
 
-        XCTAssertNil(root.findEntity(named: "Road-\(originalRoad.id.uuidString)"))
-        XCTAssertNotNil(root.findEntity(named: "Road-\(updatedRoad.id.uuidString)"))
-        XCTAssertNotNil(root.findEntity(named: "\(object.kind.rawValue)-\(object.id.uuidString)"))
+        XCTAssertNil(oldLayer.parent)
+        let replacement = try XCTUnwrap(root.findEntity(named: roadName))
+        XCTAssertFalse(oldRoad === replacement)
+        XCTAssertEqual(replacement.position, [2, 0, 3])
+        XCTAssertEqual(replacement.visualBounds(relativeTo: replacement).extents.z, 42, accuracy: 0.001)
+        XCTAssertTrue(root.findEntity(named: objectName) === originalObject)
     }
 }
 

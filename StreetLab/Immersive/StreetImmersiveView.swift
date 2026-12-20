@@ -317,6 +317,7 @@ final class SceneRuntime: ObservableObject {
     private var placementPreviewSize: SIMD3<Float>?
     private var loadingImportedModelKeys = Set<String>()
     private var baseSizes: [UUID: SIMD3<Float>] = [:]
+    private var renderedNetwork = RoadNetwork()
     private var renderedRoads: [RoadSegment] = []
     private var renderedBoundary: SiteBoundary = .empty
     init(assetStore: ImportedAssetStore) {
@@ -338,6 +339,7 @@ final class SceneRuntime: ObservableObject {
             baseSizes[object.id] = VisualSizingPolicy.baseSize(for: object)
         }
         renderedRoads = site.roads
+        renderedNetwork = site.roadNetwork
         renderedBoundary = site.boundary
 
         // The model remains in real-world metres. This transform is only for the
@@ -358,12 +360,13 @@ final class SceneRuntime: ObservableObject {
         let model = site.urbanSceneProjection
         let liveObjectIDs = Set(model.objects.map(\.id))
 
-        if renderedRoads != site.roads, let root {
+        if renderedRoads != site.roads || renderedNetwork != site.roadNetwork, let root {
             StreetSceneBuilder(registry: registry).replaceRoads(
                 in: root,
-                roads: site.roads
+                site: site
             )
             renderedRoads = site.roads
+            renderedNetwork = site.roadNetwork
         }
 
         if renderedBoundary != site.boundary, let root {

@@ -35,6 +35,10 @@ struct RoadEditorView: View {
                         }
                     }
 
+                    Button("Delete road", role: .destructive) { sceneStore.deleteRoad(roadID) }
+                    if sceneStore.proposedScene.roadNetwork.connected(roadID) {
+                        Text("Move endpoint nodes to reshape this road. Disconnect to edit freely.").font(.caption)
+                    } else {
                     HStack(spacing: 16) {
                         Text("Length")
                             .frame(width: 54, alignment: .leading)
@@ -53,6 +57,7 @@ struct RoadEditorView: View {
                             .frame(width: 62, alignment: .trailing)
                     }
 
+                    }
                     HStack {
                         Text("Cross-section")
                             .font(.subheadline)

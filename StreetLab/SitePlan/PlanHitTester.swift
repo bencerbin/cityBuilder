@@ -14,6 +14,7 @@ enum SitePlanHit: Equatable {
     case roadEnd(UUID, RoadEnd)
     case roadRotation(UUID)
     case empty
+    case node(UUID)
 }
 
 /// Pure hit-testing for plan-space geometry.
@@ -27,7 +28,14 @@ enum PlanHitTester {
         in frame: SitePlanFrame,
         selection: SiteSelection? = nil
     ) -> SitePlanHit {
+        if let node = frame.projection.network.nodes.min(by: {
+            distanceSquared(screenPoint, frame.viewport.screenPoint(for: $0.position)) <
+            distanceSquared(screenPoint, frame.viewport.screenPoint(for: $1.position))
+        }), distanceSquared(screenPoint, frame.viewport.screenPoint(for: node.position)) <= 196 {
+            return .node(node.id)
+        }
         if let selectedRoadID = selectedRoadID(from: selection),
+           !frame.projection.network.connected(selectedRoadID),
            let selectedRoad = frame.projection.roads.first(where: {
                $0.roadID == selectedRoadID
            }),
@@ -40,6 +48,7 @@ enum PlanHitTester {
         }
 
         if let selectedRoadID = selectedRoadID(from: selection),
+           !frame.projection.network.connected(selectedRoadID),
            let selectedRoad = frame.projection.roads.first(where: {
                $0.roadID == selectedRoadID
            }),
@@ -82,7 +91,7 @@ enum PlanHitTester {
         switch selection {
         case .road(let roadID), .roadStrip(let roadID, _, _):
             return roadID
-        case .object, .none:
+        case .object, .node, .none:
             return nil
         }
     }

@@ -8,6 +8,7 @@ import Foundation
 enum SitePlanInteractionMode: Equatable {
     case select
     case drawRoad
+    case addNode
 
     var allowsRoadEditor: Bool {
         self == .select

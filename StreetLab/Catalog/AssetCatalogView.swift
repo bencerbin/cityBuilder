@@ -4,6 +4,7 @@ struct AssetCatalogView: View {
     @StateObject private var catalogStore = AssetCatalogStore()
     @EnvironmentObject private var placementStore: PlacementStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openWindow) private var openWindow
 
     private let columns = [
         GridItem(.flexible(), spacing: 16),
@@ -42,7 +43,12 @@ struct AssetCatalogView: View {
                                 isLoading: placementStore.isLoading
                                     && placementStore.activeDefinitionID == definition.id
                             ) {
-                                placementStore.togglePlacement(for: definition.id)
+                                if case .proceduralStreet(.road) = definition.source {
+                                    placementStore.cancelPlacement()
+                                    openWindow(id: "SitePlan")
+                                } else {
+                                    placementStore.togglePlacement(for: definition.id)
+                                }
                             }
                         }
                     }
@@ -129,7 +135,7 @@ private struct AssetCard: View {
                     .font(.headline)
                     .foregroundStyle(.primary)
 
-                Text(definition.sourceDescription)
+                Text(definition.id == "street.road.standard" ? "Open Site Plan to connect nodes" : definition.sourceDescription)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
