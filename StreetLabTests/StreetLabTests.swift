@@ -5,27 +5,116 @@ import CoreGraphics
 
 @MainActor
 final class NodeRoadTests: XCTestCase {
+    func testDemoDetailsAndShortRoadMarkings() {
+        let builder = StreetSceneBuilder()
+        let root = builder.makeScene(from: UrbanScene.demo.embeddedAsSiteScene())
+        for name in ["BenchLeg", "Shopfront", "SideGlazing", "CenterDash", "CycleLine", "Curb", "BayLine"] {
+            XCTAssertNotNil(root.findEntity(named: name), name)
+        }
+        builder.replaceRoads(in: root, site: SiteScene(roads: [RoadSegment(length: 2)]))
+        XCTAssertNil(root.findEntity(named: "CenterDash"))
+        XCTAssertNil(root.findEntity(named: "BayLine"))
+        XCTAssertNotNil(root.findEntity(named: "BenchLeg"))
+    }
+
+    func testLegacyAttachmentsMigrateInSpatialOrder() throws {
+        let road = RoadSegment(rotation: 0.6, length: 80)
+        let site = SiteScene(roads: [road])
+        let encoder = JSONEncoder()
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: encoder.encode(site)) as? [String: Any])
+        func decode() throws -> SiteScene {
+            try JSONDecoder().decode(SiteScene.self, from: JSONSerialization.data(withJSONObject: json))
+        }
+        json.removeValue(forKey: "network")
+        let free = try decode()
+        XCTAssertEqual(free.roads, [road])
+        try checkEndpoints(free)
+        let nodes = [RoadNode(name: "Later", position: road.point(0.75)),
+                     RoadNode(name: "Earlier", position: road.point(0.25))]
+        let links: [[String: Any]] = [
+            ["roadID": road.id.uuidString, "nodeID": nodes[0].id.uuidString, "fraction": 0.75],
+            ["roadID": road.id.uuidString, "nodeID": nodes[1].id.uuidString, "fraction": 0.25]
+        ]
+        json["network"] = ["nodes": try JSONSerialization.jsonObject(with: encoder.encode(nodes)),
+                           "attachments": links, "nextNumber": 3] as [String: Any]
+        let migrated = try decode()
+        XCTAssertEqual(migrated.roads.count, 3)
+        XCTAssertEqual(migrated.roadNetwork.edge(road.id)?.end, nodes[1].id)
+        XCTAssertEqual(Set(migrated.roadNetwork.edges.map(\.corridorID)), [road.id])
+        try checkEndpoints(migrated)
+        XCTAssertEqual(try JSONDecoder().decode(SiteScene.self, from: encoder.encode(migrated)), migrated)
+    }
+
+    func testChainThroughExistingNodesAndAtomicUndo() throws {
+        let store = empty()
+        let start = try XCTUnwrap(store.placeNode([30,0]))
+        let end = try XCTUnwrap(store.placeNode([-30,0]))
+        let second = try XCTUnwrap(store.placeNode([-10,0]))
+        let first = try XCTUnwrap(store.placeNode([10,0]))
+        let before = store.proposedScene
+        let id = try XCTUnwrap(store.connectNodes(start,end))
+        let after = store.proposedScene
+        XCTAssertEqual(after.roadNetwork.edges.map(\.end), [first,second,end])
+        XCTAssertTrue(after.roadNetwork.edges.allSatisfy { $0.corridorID == id })
+        try checkEndpoints(after)
+        XCTAssertNil(store.connectNodes(second,start))
+        XCTAssertTrue(store.undo())
+        XCTAssertEqual(store.proposedScene,before)
+        XCTAssertTrue(store.redo())
+        XCTAssertEqual(store.proposedScene,after)
+    }
+
+    func testShortSplitAndOverlappingMoveAreAtomic() throws {
+        let road = RoadSegment(length: 80)
+        var site = SiteScene(roads: [road])
+        let before = site
+        XCTAssertNil(site.insertNode(road.point(0.005)))
+        XCTAssertEqual(site,before)
+        let center = try XCTUnwrap(site.insertNode(.zero))
+        let branch = try XCTUnwrap(site.insertNode([20,0]))
+        _ = try XCTUnwrap(site.connect(center,branch))
+        let connected = site
+        XCTAssertFalse(site.reposition(branch,to: [0,20]))
+        XCTAssertEqual(site,connected)
+        try checkEndpoints(site)
+    }
+
     func testLegacyAndBoundedPlacement() throws {
         let site = UrbanScene.demo.embeddedAsSiteScene()
         let data = try JSONEncoder().encode(site)
         var restored = try JSONDecoder().decode(SiteScene.self, from: data)
-        XCTAssertEqual(restored.roadNetwork, RoadNetwork())
+        XCTAssertTrue(restored.roadNetwork.visibleNodes.isEmpty)
+        XCTAssertEqual(restored.roadNetwork.edges.count, 1)
         XCTAssertNil(restored.insertNode([.infinity, 0]))
         XCTAssertNil(restored.insertNode([site.boundary.bounds.maxX + 2,0]))
         XCTAssertEqual(restored,site)
     }
 
-    func testSlideKeepsBranchConnectedAndPreservesFarEnd() throws {
+    func testMovingBranchReshapesAllThreeArms() throws {
         let main = RoadSegment(length: 80)
         var site = SiteScene(roads: [main])
         let joint = try XCTUnwrap(site.insertNode(.zero))
         let far = try XCTUnwrap(site.insertNode([30,0]))
         _ = try XCTUnwrap(site.connect(joint,far))
         XCTAssertTrue(site.reposition(joint,to: [4,10]))
-        XCTAssertEqual(site.roadNetwork.node(joint)?.position,[0,10])
-        XCTAssertEqual(site.roads[0],main)
-        XCTAssertLessThan(simd_distance(site.roads[1].point(0),[0,10]),0.001)
-        XCTAssertLessThan(simd_distance(site.roads[1].point(1),[30,0]),0.001)
+        XCTAssertEqual(site.roadNetwork.node(joint)?.position,[4,10])
+        XCTAssertEqual(site.roads.count, 3)
+        XCTAssertLessThan(simd_distance(site.roads[0].point(0),main.point(0)),0.001)
+        XCTAssertLessThan(simd_distance(site.roads[1].point(1),main.point(1)),0.001)
+        XCTAssertLessThan(simd_distance(site.roads[2].point(1),[30,0]),0.001)
+        try checkEndpoints(site)
+    }
+
+    private func checkEndpoints(_ site: SiteScene) throws {
+        let net = site.roadNetwork
+        XCTAssertEqual(net.edges.count, site.roads.count)
+        for road in site.roads {
+            let edge = try XCTUnwrap(net.edge(road.id))
+            let start = try XCTUnwrap(net.node(edge.start))
+            let end = try XCTUnwrap(net.node(edge.end))
+            XCTAssertLessThan(simd_distance(start.position,road.point(0)),0.001)
+            XCTAssertLessThan(simd_distance(end.position,road.point(1)),0.001)
+        }
     }
 
     func testShortApproachRetainsBothRoads() throws {
@@ -49,7 +138,7 @@ final class NodeRoadTests: XCTestCase {
         let before = store.proposedScene
         let id = try XCTUnwrap(store.connectNodes(a,b))
         let after = store.proposedScene
-        XCTAssertEqual(after.roadNetwork.attachments.count, 2)
+        XCTAssertEqual(after.roadNetwork.edges.count, 1)
         XCTAssertNil(store.connectNodes(b,a))
         XCTAssertNil(store.connectNodes(a,a))
         XCTAssertNil(store.connectNodes(UUID(),a))
@@ -60,7 +149,7 @@ final class NodeRoadTests: XCTestCase {
         XCTAssertEqual(store.proposedScene,after)
         XCTAssertEqual(try JSONDecoder().decode(SiteScene.self, from: JSONEncoder().encode(after)),after)
         store.deleteRoad(id)
-        XCTAssertTrue(store.proposedScene.roadNetwork.attachments.isEmpty)
+        XCTAssertTrue(store.proposedScene.roadNetwork.edges.isEmpty)
         XCTAssertEqual(store.proposedScene.roadNetwork.nodes.count,2)
     }
 
@@ -79,7 +168,8 @@ final class NodeRoadTests: XCTestCase {
         XCTAssertEqual(surface.types[a],"Three-way")
         XCTAssertEqual(surface.pieces.count,3)
         XCTAssertTrue(surface.faces.contains(where: \.sidewalk))
-        XCTAssertEqual(site.roads.first,road)
+        XCTAssertEqual(site.roads.first?.id,road.id)
+        XCTAssertEqual(site.roads.prefix(2).reduce(Float.zero) { $0 + $1.length }, road.length)
         let root = StreetSceneBuilder().makeScene(from: site)
         XCTAssertNotNil(root.findEntity(named: "JunctionPavement"))
         XCTAssertNotNil(root.findEntity(named: "JunctionSidewalks"))
@@ -92,7 +182,7 @@ final class NodeRoadTests: XCTestCase {
         XCTAssertTrue(JunctionSurface(store.proposedScene).faces.isEmpty)
         StreetSceneBuilder().replaceRoads(in: root, site: store.proposedScene)
         XCTAssertNil(root.findEntity(named: "JunctionPavement"))
-        XCTAssertEqual(root.findEntity(named: "Roads")?.children.count, 2)
+        XCTAssertEqual(root.findEntity(named: "Roads")?.children.count, 3)
         XCTAssertEqual(store.proposedScene.roads,site.roads)
         store.disconnect(a)
         XCTAssertNil(store.proposedScene.roadNetwork.node(a))
@@ -100,7 +190,7 @@ final class NodeRoadTests: XCTestCase {
         XCTAssertNotNil(store.proposedScene.roadNetwork.node(a))
     }
 
-    func testExactCrossingAndLockedMovement() throws {
+    func testExactCrossingAndSharedMovement() throws {
         let store = SceneStore(siteScene: SiteScene(roads: [
             RoadSegment(length: 80), RoadSegment(rotation: .pi/2,length: 80)
         ]))
@@ -112,8 +202,18 @@ final class NodeRoadTests: XCTestCase {
         XCTAssertEqual(surface.types[id],"Four-way")
         XCTAssertEqual(surface.pieces.count,4)
         XCTAssertFalse(surface.faces.isEmpty)
+        XCTAssertEqual(site.roadNetwork.links(id).count,4)
+        XCTAssertEqual(Set(site.roadNetwork.edges.map(\.corridorID)).count,2)
         store.moveNode(id,to: [3,3])
+        let moved = store.proposedScene
+        XCTAssertEqual(moved.roadNetwork.node(id)?.position,[3,3])
+        XCTAssertEqual(moved.roads.map(\.id),site.roads.map(\.id))
+        XCTAssertEqual(moved.roadNetwork.nodes.filter { $0.id != id },site.roadNetwork.nodes.filter { $0.id != id })
+        try checkEndpoints(moved)
+        XCTAssertTrue(store.undo())
         XCTAssertEqual(store.proposedScene,site)
+        XCTAssertTrue(store.redo())
+        XCTAssertEqual(store.proposedScene,moved)
     }
 
     func testDragAndCollapse() throws {
@@ -2240,7 +2340,9 @@ final class ScaleGizmoIntegrationTests: XCTestCase {
         )
 
         store.beginHistoryTransaction("Resize object")
-        for delta in [SIMD3<Float>(0.25, 0, 0), [0.5, 0, 0], [1, 0, 0]] {
+        let localX = SIMD3<Float>(cos(object.rotation), 0, -sin(object.rotation))
+        for distance: Float in [0.25, 0.5, 1] {
+            let delta = localX * distance
             guard let resolution = session.updateScale(worldDragDelta: delta) else {
                 XCTFail("Expected scale resolution")
                 return

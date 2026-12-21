@@ -185,6 +185,7 @@ final class SceneStore: ObservableObject {
         let before = proposedScene
         var siteScene = proposedScene
         siteScene.roads.append(road)
+        siteScene.roadNetwork.addFree(road)
         siteScene.synchronizeEmbeddedStreet()
         proposedScene = siteScene
         recordHistoryIfNeeded(label: "Add road", before: before)
@@ -308,10 +309,7 @@ final class SceneStore: ObservableObject {
 
     func disconnect(_ id: UUID, road: UUID? = nil) {
         editNetwork(road == nil ? "Delete node" : "Disconnect road") { site in
-            site.roadNetwork.attachments.removeAll {
-                $0.nodeID == id && (road == nil || $0.roadID == road)
-            }
-            if road == nil { site.roadNetwork.nodes.removeAll { $0.id == id } }
+            site.roadNetwork.disconnect(id, road: road)
         }
         if road == nil { selection = nil }
     }
@@ -319,7 +317,8 @@ final class SceneStore: ObservableObject {
     func deleteRoad(_ id: UUID) {
         editNetwork("Delete road") { site in
             site.roads.removeAll { $0.id == id }
-            site.roadNetwork.attachments.removeAll { $0.roadID == id }
+            site.roadNetwork.edges.removeAll { $0.roadID == id }
+            site.roadNetwork.removeOrphans()
             site.synchronizeEmbeddedStreet()
         }
         selection = nil
@@ -351,6 +350,7 @@ final class SceneStore: ObservableObject {
             return false
         }
 
+        siteScene.roadNetwork.syncFree(new)
         guard siteScene.roads != before.roads else { return false }
 
         siteScene.synchronizeEmbeddedStreet()

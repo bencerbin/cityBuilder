@@ -89,10 +89,9 @@ struct SiteScene: Codable, Equatable, Identifiable {
     var name: String
     var boundary: SiteBoundary
     var roads: [RoadSegment]
-    // Absent in documents saved before node editing.
-    private var network: RoadNetwork?
+    private var network = RoadNetwork()
     var roadNetwork: RoadNetwork {
-        get { network ?? RoadNetwork() }
+        get { network }
         set { network = newValue }
     }
     var terrain: TerrainModel
@@ -110,8 +109,76 @@ struct SiteScene: Codable, Equatable, Identifiable {
         self.name = name
         self.boundary = boundary
         self.roads = roads
+        var net = RoadNetwork()
+        for road in roads { net.addFree(road) }
+        network = net
         self.terrain = terrain
         self.urbanScene = urbanScene
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, boundary, roads, network, terrain, urbanScene
+    }
+
+    private struct LegacyNetwork: Decodable {
+        struct Link: Decodable {
+            let roadID: UUID
+            let nodeID: UUID
+            let fraction: Float
+        }
+        let nodes: [RoadNode]
+        let attachments: [Link]
+        let nextNumber: Int
+    }
+
+    init(from decoder: Decoder) throws {
+        let data = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(id: try data.decode(UUID.self, forKey: .id),
+                  name: try data.decode(String.self, forKey: .name),
+                  boundary: try data.decode(SiteBoundary.self, forKey: .boundary),
+                  roads: try data.decode([RoadSegment].self, forKey: .roads),
+                  terrain: try data.decode(TerrainModel.self, forKey: .terrain),
+                  urbanScene: try data.decode(UrbanScene.self, forKey: .urbanScene))
+        guard data.contains(.network) else { return }
+        let invalid = DecodingError.dataCorruptedError(forKey: .network, in: data,
+            debugDescription: "Road endpoints do not match the saved network")
+        if let saved = try? data.decode(RoadNetwork.self, forKey: .network) {
+            guard Set(saved.nodes.map(\.id)).count == saved.nodes.count,
+                  Set(saved.edges.map(\.roadID)) == Set(roads.map(\.id)),
+                  saved.edges.count == roads.count else { throw invalid }
+            for road in roads {
+                guard let edge = saved.edge(road.id), edge.start != edge.end,
+                      let a = saved.node(edge.start), let b = saved.node(edge.end),
+                      simd_distance(a.position,road.point(0)) < 0.001,
+                      simd_distance(b.position,road.point(1)) < 0.001 else { throw invalid }
+            }
+            network = saved
+            return
+        }
+        let legacy = try data.decode(LegacyNetwork.self, forKey: .network)
+        var net = RoadNetwork(nodes: legacy.nodes, nextNumber: legacy.nextNumber)
+        var migrated: [RoadSegment] = []
+        for road in roads {
+            let links = legacy.attachments.filter { $0.roadID == road.id }.sorted { $0.fraction < $1.fraction }
+            if links.isEmpty {
+                net.addFree(road)
+                migrated.append(road)
+                continue
+            }
+            for link in links {
+                guard (0...1).contains(link.fraction), let node = net.node(link.nodeID),
+                      simd_distance(node.position,road.point(link.fraction)) < 0.002 else { throw invalid }
+            }
+            var ids = links.map(\.nodeID)
+            if links.first?.fraction != 0 { ids.insert(net.endpoint(road.point(0), visible: true), at: 0) }
+            if links.last?.fraction != 1 { ids.append(net.endpoint(road.point(1), visible: true)) }
+            guard let parts = net.segment(road, corridor: road.id, through: ids, minimum: 0.001)
+            else { throw invalid }
+            migrated += parts
+        }
+        roads = migrated
+        network = net
+        synchronizeEmbeddedStreet()
     }
 
     /// Compatibility initializer for callers that still provide a polygon.
@@ -158,6 +225,7 @@ struct SiteScene: Codable, Equatable, Identifiable {
             return layout
         }
         set {
+            if let first = roads.first, network.connected(first.id), first.length != newValue.length { return }
             urbanScene.street = newValue
 
             if roads.isEmpty {
@@ -171,6 +239,7 @@ struct SiteScene: Codable, Equatable, Identifiable {
                 roads[0].length = newValue.length
                 roads[0].crossSection = newValue
             }
+            network.syncFree(roads[0])
         }
     }
 

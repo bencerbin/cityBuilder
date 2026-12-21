@@ -246,7 +246,8 @@ struct SitePlanView: View {
                 HStack {
                     Text(node.name).bold()
                     Text(surface.types[id] ?? "")
-                    Text("\(links.count) roads · \(links.reduce(0) { $0 + ($1.interior ? 2 : 1) }) arms")
+                    let corridors = Set(links.compactMap { net.edge($0.roadID)?.corridorID })
+                    Text("\(corridors.count) streets · \(links.count) arms")
                     Spacer()
                     Button("Connect") { changeMode(.drawRoad); startNode = id }
                     Button("Delete", role: .destructive) { sceneStore.disconnect(id) }
@@ -254,11 +255,7 @@ struct SitePlanView: View {
                 if surface.unsupported.contains(id) {
                     Text("Insufficient space or unsupported angle. Showing untrimmed roads.").foregroundStyle(.orange)
                 }
-                if links.filter(\.interior).count > 1 {
-                    Text("Crossing fixed by two through roads.")
-                } else if links.contains(where: \.interior) {
-                    Text("Drag along the through road.")
-                }
+                if !links.isEmpty { Text("Drag this node to reshape its connected segments.") }
                 ScrollView(.horizontal) {
                     HStack {
                         if surface.faces.contains(where: { $0.node == id }) {
@@ -269,7 +266,7 @@ struct SitePlanView: View {
                         }
                         ForEach(links, id: \.roadID) { link in
                             if let i = site.roads.firstIndex(where: { $0.id == link.roadID }) {
-                                Button("Disconnect road \(i+1)") { sceneStore.disconnect(id, road: link.roadID) }
+                                Button("Disconnect segment \(i+1)") { sceneStore.disconnect(id, road: link.roadID) }
                             }
                         }
                     }
@@ -290,7 +287,7 @@ struct SitePlanView: View {
     private func nearest(_ point: CGPoint, _ viewport: PlanViewport) -> RoadNode? {
         let p = viewport.worldPoint(from: point)
         let radius = viewport.worldDistance(forScreenDistance: 18)
-        return sceneStore.proposedScene.roadNetwork.nodes.filter {
+        return sceneStore.proposedScene.roadNetwork.visibleNodes.filter {
             simd_distance($0.position,p) <= radius
         }.min { simd_distance($0.position,p) < simd_distance($1.position,p) }
     }
@@ -600,7 +597,7 @@ private enum SitePlanRenderer {
             context.stroke(Path(ellipseIn: CGRect(x: end.x-12,y: end.y-12,width: 24,height: 24)),
                 with: .color(.green), lineWidth: 2)
         }
-        for node in projection.network.nodes {
+        for node in projection.network.visibleNodes {
             let p = viewport.screenPoint(for: node.position)
             let active = selection == .node(node.id) || startNode == node.id
             let circle = Path(ellipseIn: CGRect(x: p.x-8,y: p.y-8,width: 16,height: 16))

@@ -16,7 +16,7 @@ struct JunctionSurface: Equatable {
         var n: SIMD2<Float> { [-d.y,d.x] }
         var left: StreetSideLayout { sign > 0 ? road.crossSection.negativeX : road.crossSection.positiveX }
         var right: StreetSideLayout { sign > 0 ? road.crossSection.positiveX : road.crossSection.negativeX }
-        var station: Float { link.fraction * road.length }
+        var station: Float { link.atStart ? 0 : road.length }
         var angle: Float { atan2(d.y,d.x) }
     }
     var faces = [Face]()
@@ -26,13 +26,12 @@ struct JunctionSurface: Equatable {
 
     init(_ site: SiteScene) {
         var cuts = [UUID:[ClosedRange<Float>]]()
-        for node in site.roadNetwork.nodes {
+        for node in site.roadNetwork.visibleNodes {
             let links = site.roadNetwork.links(node.id)
             var arms = [Arm]()
             for link in links {
                 guard let road = site.roads.first(where: { $0.id == link.roadID }) else { continue }
-                if link.fraction > 0 { arms.append(Arm(road: road, link: link, sign: -1)) }
-                if link.fraction < 1 { arms.append(Arm(road: road, link: link, sign: 1)) }
+                arms.append(Arm(road: road, link: link, sign: link.atStart ? 1 : -1))
             }
             arms.sort { $0.angle < $1.angle }
             let straight = arms.count == 2 && simd_dot(arms[0].d,arms[1].d) < -0.99999
@@ -60,11 +59,7 @@ struct JunctionSurface: Equatable {
                 let arm = arms[i]
                 let end = arm.station + reach[i]*arm.sign
                 let interval = min(arm.station,end)...max(arm.station,end)
-                let otherStations = site.roadNetwork.attachments.filter {
-                    $0.roadID == arm.road.id && $0.nodeID != node.id
-                }
                 if end < 0 || end > arm.road.length ||
-                    otherStations.contains(where: { interval.contains($0.fraction * arm.road.length) }) ||
                     (cuts[arm.road.id] ?? []).contains(where: { $0.overlaps(interval) }) {
                     valid = false
                 }

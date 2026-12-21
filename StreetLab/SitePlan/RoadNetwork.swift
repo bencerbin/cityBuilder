@@ -1,31 +1,124 @@
 import Foundation
 import simd
 
-struct RoadAttachment: Codable, Equatable {
+struct RoadEdge: Codable, Equatable {
+    let roadID: UUID
+    let corridorID: UUID
+    var start: UUID
+    var end: UUID
+}
+
+struct RoadAttachment: Equatable {
     let roadID: UUID
     let nodeID: UUID
-    // Zero and one are fixed endpoints. Interior nodes slide on the segment.
-    var fraction: Float
-    var interior: Bool { fraction > 0 && fraction < 1 }
+    let atStart: Bool
 }
 
 struct RoadNetwork: Codable, Equatable {
     var nodes: [RoadNode] = []
-    var attachments: [RoadAttachment] = []
+    var edges: [RoadEdge] = []
+    // Private endpoints belong to legacy or explicitly disconnected roads.
+    var privateEnds: Set<UUID> = []
     var nextNumber = 1
 
+    var visibleNodes: [RoadNode] { nodes.filter { !privateEnds.contains($0.id) } }
+
     func links(_ node: UUID) -> [RoadAttachment] {
-        attachments.filter { $0.nodeID == node }
+        edges.compactMap { edge in
+            guard edge.start == node || edge.end == node else { return nil }
+            return RoadAttachment(roadID: edge.roadID, nodeID: node, atStart: edge.start == node)
+        }
     }
 
     func connected(_ road: UUID) -> Bool {
-        attachments.contains { $0.roadID == road }
+        guard let edge = edge(road) else { return false }
+        return !privateEnds.contains(edge.start) || !privateEnds.contains(edge.end)
     }
 
+    func edge(_ id: UUID) -> RoadEdge? { edges.first { $0.roadID == id } }
     func node(_ id: UUID) -> RoadNode? { nodes.first { $0.id == id } }
+
+    mutating func endpoint(_ p: SIMD2<Float>, visible: Bool) -> UUID {
+        let node = RoadNode(name: visible ? "Node \(nextNumber)" : "", position: p)
+        if visible { nextNumber += 1 } else { privateEnds.insert(node.id) }
+        nodes.append(node)
+        return node.id
+    }
+
+    mutating func expose(_ id: UUID) {
+        guard privateEnds.remove(id) != nil,
+              let i = nodes.firstIndex(where: { $0.id == id }) else { return }
+        nodes[i].name = "Node \(nextNumber)"
+        nextNumber += 1
+    }
+
+    mutating func addFree(_ road: RoadSegment) {
+        let start = endpoint(road.point(0), visible: false)
+        let end = endpoint(road.point(1), visible: false)
+        edges.append(RoadEdge(roadID: road.id, corridorID: road.id, start: start, end: end))
+    }
+
+    mutating func syncFree(_ road: RoadSegment) {
+        guard let edge = edge(road.id) else { addFree(road); return }
+        for i in nodes.indices where privateEnds.contains(nodes[i].id) {
+            if nodes[i].id == edge.start { nodes[i].position = road.point(0) }
+            if nodes[i].id == edge.end { nodes[i].position = road.point(1) }
+        }
+    }
+
+    mutating func removeOrphans() {
+        let used = Set(edges.flatMap { [$0.start, $0.end] })
+        nodes.removeAll { privateEnds.contains($0.id) && !used.contains($0.id) }
+        privateEnds.formIntersection(used)
+    }
+
+    mutating func disconnect(_ id: UUID, road: UUID?) {
+        guard let p = node(id)?.position else { return }
+        for i in edges.indices where road == nil || edges[i].roadID == road {
+            if edges[i].start == id {
+                let replacement = endpoint(p, visible: false)
+                edges[i].start = replacement
+            }
+            if edges[i].end == id {
+                let replacement = endpoint(p, visible: false)
+                edges[i].end = replacement
+            }
+        }
+        if road == nil { nodes.removeAll { $0.id == id }; privateEnds.remove(id) }
+    }
+
+    // Build a complete chain before publishing any of its children.
+    mutating func segment(_ source: RoadSegment, corridor: UUID, through ids: [UUID],
+                          minimum: Float = RoadConstructionDefaults.minimumLength) -> [RoadSegment]? {
+        var result: [RoadSegment] = []
+        var chain: [RoadEdge] = []
+        for (start,end) in zip(ids,ids.dropFirst()) {
+            guard let a = node(start), let b = node(end),
+                  var road = RoadConstructionSolver.makeRoad(
+                    id: result.isEmpty ? source.id : UUID(),
+                    startPoint: a.position, endPoint: b.position,
+                    elevation: source.elevation, crossSection: source.crossSection,
+                    minimumLength: minimum
+                  ) else { return nil }
+            road.crossSection.length = road.length
+            result.append(road)
+            chain.append(RoadEdge(roadID: road.id, corridorID: corridor, start: start, end: end))
+        }
+        edges.removeAll { $0.roadID == source.id }
+        edges += chain
+        return result
+    }
 }
 
 extension RoadSegment {
+    func overlaps(_ other: RoadSegment) -> Bool {
+        guard id != other.id, elevation == other.elevation else { return false }
+        let x = fraction(at: other.point(0)), y = fraction(at: other.point(1))
+        return abs(x-y) * length > 0.001 && [x,y].allSatisfy {
+            simd_distance(point($0), other.point(other.fraction(at: point($0)))) < 0.001
+        }
+    }
+
     var axis: SIMD2<Float> { [sin(rotation), cos(rotation)] }
     func point(_ fraction: Float) -> SIMD2<Float> {
         position + axis * ((fraction - 0.5) * length)
@@ -59,7 +152,7 @@ extension SiteScene {
                 }
             }
         }
-        for group in [roadNetwork.nodes.map(\.position), crossings,
+        for group in [roadNetwork.visibleNodes.map(\.position), crossings,
                       nearby.flatMap({ [$0.point(0), $0.point(1)] }),
                       nearby.map({ $0.point($0.fraction(at: p)) })] {
             if let nearest = group.filter({ allowsNode($0) }).min(by: {
@@ -72,44 +165,54 @@ extension SiteScene {
     mutating func insertNode(_ p: SIMD2<Float>) -> UUID? {
         guard allowsNode(p) else { return nil }
         var net = roadNetwork
-        if let existing = net.nodes.first(where: { simd_distance($0.position,p) < 0.001 }) {
-            return existing.id
+        let existing = net.visibleNodes.first { simd_distance($0.position,p) < 0.001 }
+        let id = existing?.id ?? net.endpoint(p, visible: true)
+        let position = existing?.position ?? p
+        var updated: [RoadSegment] = []
+        for road in roads {
+            let f = road.fraction(at: position)
+            guard road.elevation == 0, simd_distance(road.point(f),position) < 0.001,
+                  let i = net.edges.firstIndex(where: { $0.roadID == road.id })
+            else { updated.append(road); continue }
+            let edge = net.edges[i]
+            if min(f,1-f) * road.length < 0.001 {
+                let old = f < 0.5 ? edge.start : edge.end
+                if old != id && net.privateEnds.contains(old) {
+                    if f < 0.5 { net.edges[i].start = id } else { net.edges[i].end = id }
+                }
+                updated.append(road)
+            } else {
+                guard let pieces = net.segment(road, corridor: edge.corridorID,
+                    through: [edge.start,id,edge.end]) else { return nil }
+                updated += pieces
+            }
+            if let first = net.edge(road.id) {
+                net.expose(first.start)
+                net.expose(first.end)
+            }
+            if min(f,1-f) * road.length >= 0.001 { net.expose(edge.end) }
         }
-        let node = RoadNode(position: p, drawingOrder: net.nextNumber)
-        net.nextNumber += 1
-        net.nodes.append(node)
-        for road in roads where road.elevation == 0 {
-            let f = road.fraction(at: p)
-            guard simd_distance(road.point(f),p) < 0.001 else { continue }
-            let fraction: Float = f * road.length < 0.001 ? 0 :
-                ((1 - f) * road.length < 0.001 ? 1 : f)
-            net.attachments.append(.init(roadID: road.id, nodeID: node.id, fraction: fraction))
-        }
+        net.removeOrphans()
         roadNetwork = net
-        return node.id
+        roads = updated
+        synchronizeEmbeddedStreet()
+        return id
     }
 
     mutating func connect(_ start: UUID, _ end: UUID) -> UUID? {
         var net = roadNetwork
         guard let a = net.node(start), let b = net.node(end),
-              let road = RoadConstructionSolver.makeRoad(startPoint: a.position, endPoint: b.position)
-        else { return nil }
-        // Reject overlapping collinear runs, including a duplicate drawn backwards.
-        for other in roads where other.elevation == 0 {
-            let x = road.fraction(at: other.point(0))
-            let y = road.fraction(at: other.point(1))
-            if abs(x-y) * road.length > 0.001 &&
-                [x,y].allSatisfy({ simd_distance(road.point($0), other.point(other.fraction(at: road.point($0)))) < 0.001 }) {
-                return nil
-            }
-        }
-        for node in net.nodes {
-            let f = node.id == start ? Float(0) : node.id == end ? Float(1) : road.fraction(at: node.position)
-            if simd_distance(road.point(f),node.position) < 0.001 {
-                net.attachments.append(.init(roadID: road.id, nodeID: node.id, fraction: f))
-            }
-        }
-        roads.append(road)
+              let road = RoadConstructionSolver.makeRoad(startPoint: a.position, endPoint: b.position),
+              !roads.contains(where: { road.overlaps($0) }) else { return nil }
+        let middle = net.visibleNodes.compactMap { node -> (Float,UUID)? in
+            let f = road.fraction(at: node.position)
+            guard node.id != start, node.id != end, f > 0, f < 1,
+                  simd_distance(road.point(f),node.position) < 0.001 else { return nil }
+            return (f,node.id)
+        }.sorted { $0.0 < $1.0 }
+        guard let chain = net.segment(road, corridor: road.id,
+            through: [start] + middle.map(\.1) + [end]) else { return nil }
+        roads += chain
         roadNetwork = net
         synchronizeEmbeddedStreet()
         return road.id
@@ -117,35 +220,25 @@ extension SiteScene {
 
     mutating func reposition(_ id: UUID, to target: SIMD2<Float>) -> Bool {
         var net = roadNetwork
-        guard let index = net.nodes.firstIndex(where: { $0.id == id }), allowsNode(target) else { return false }
-        let hosts = net.links(id).filter(\.interior)
-        guard hosts.count <= 1 else { return false }
-        var p = target
-        if let host = hosts.first, let road = roads.first(where: { $0.id == host.roadID }),
-           let i = net.attachments.firstIndex(of: host) {
-            let f = road.fraction(at: p)
-            guard f > 0 && f < 1 else { return false }
-            net.attachments[i].fraction = f
-            p = road.point(f)
-        }
-        guard allowsNode(p), !net.nodes.contains(where: { $0.id != id && simd_distance($0.position,p) < 0.001 }) else { return false }
+        guard let index = net.nodes.firstIndex(where: { $0.id == id }), allowsNode(target),
+              !net.visibleNodes.contains(where: { $0.id != id && simd_distance($0.position,target) < 0.001 })
+        else { return false }
+        net.nodes[index].position = target
         var updated = roads
-        for link in net.links(id) where !link.interior {
-            guard let i = roads.firstIndex(where: { $0.id == link.roadID }) else { return false }
-            let r = roads[i]
-            guard let changed = RoadConstructionSolver.makeRoad(id: r.id,
-                startPoint: link.fraction == 0 ? p : r.point(0),
-                endPoint: link.fraction == 1 ? p : r.point(1),
-                elevation: r.elevation, crossSection: r.crossSection) else { return false }
-            for j in net.attachments.indices where net.attachments[j].roadID == r.id && net.attachments[j].interior {
-                guard let fixed = net.node(net.attachments[j].nodeID) else { return false }
-                let f = changed.fraction(at: fixed.position)
-                guard f > 0, f < 1, simd_distance(changed.point(f), fixed.position) < 0.001 else { return false }
-                net.attachments[j].fraction = f
-            }
-            updated[i] = changed
+        var changed: [Int] = []
+        for link in net.links(id) {
+            guard let edge = net.edge(link.roadID),
+                  let i = roads.firstIndex(where: { $0.id == link.roadID }),
+                  let a = net.node(edge.start), let b = net.node(edge.end),
+                  var road = RoadConstructionSolver.makeRoad(id: edge.roadID,
+                    startPoint: a.position, endPoint: b.position,
+                    elevation: roads[i].elevation, crossSection: roads[i].crossSection)
+            else { return false }
+            road.crossSection.length = road.length
+            updated[i] = road
+            changed.append(i)
         }
-        net.nodes[index].position = p
+        for i in changed where updated.contains(where: { updated[i].overlaps($0) }) { return false }
         roads = updated
         roadNetwork = net
         synchronizeEmbeddedStreet()

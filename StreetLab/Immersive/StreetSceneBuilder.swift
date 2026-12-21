@@ -202,13 +202,33 @@ struct StreetSceneBuilder {
 
             let centerX = (segment.minX + segment.maxX) / 2
             let name = "\(segment.kind.rawValue)-\(segment.side.rawValue)"
-            addBox(
+            let strip = addBox(
                 name: name,
                 size: [segment.width, height, road.length],
                 position: [centerX, y, 0],
                 color: color,
                 to: street
             )
+            guard segment.width > 0.2 else { continue }
+            let edge = (segment.side == .negativeX ? Float(1) : -1) * (segment.width / 2 - 0.07)
+            func stripe(_ name: String, _ x: Float, _ z: Float, _ width: Float, _ length: Float, _ paint: UrbanColor) {
+                addBox(name: name, size: [width,0.006,length], position: [x,height / 2 + 0.003,z], color: paint, to: strip)
+            }
+            switch segment.kind {
+            case .sidewalk:
+                stripe("Curb",edge,0,0.13,road.length,.trim)
+            case .bikeLane:
+                stripe("CycleLine",edge,0,0.09,road.length,.sidewalk)
+            case .parking, .vehicleLane:
+                let parking = segment.kind == .parking
+                guard parking || segment.side == .positiveX else { continue }
+                let count = Int(min(128,road.length / (parking ? 5.5 : 4)))
+                for index in 0..<count {
+                    let z = road.length * ((Float(index) + 0.5) / Float(count) - 0.5)
+                    if parking { stripe("BayLine",0,z,segment.width * 0.9,0.09,.sidewalk) }
+                    else { stripe("CenterDash",edge,z,0.11,1.8,.trim) }
+                }
+            }
         }
 
         parent.addChild(street)
@@ -243,12 +263,14 @@ struct StreetSceneBuilder {
             canopy.position.y = object.size.y + object.size.x * 0.55
             entity.addChild(canopy)
         case .bench:
-            addBox(name: "BenchSeat", size: [object.size.x, 0.16, object.size.z], position: [0, object.size.y * 0.7, 0], color: object.color, to: entity)
-            addBox(name: "BenchBack", size: [object.size.x, object.size.y * 0.7, 0.12], position: [0, object.size.y * 1.1, -object.size.z * 0.35], color: object.color, to: entity)
+            break
         case .sidewalk, .road:
             addBox(name: object.kind.rawValue, size: object.size, position: .zero, color: object.color, to: entity)
         }
 
+        if object.assetID == nil {
+            details(object.kind, object.size, in: entity, opacity: nil)
+        }
         addSelectionIndicator(for: object, to: entity)
 
         root.addChild(entity)
@@ -285,22 +307,61 @@ struct StreetSceneBuilder {
             canopy.position.y = size.y + size.x * 0.55
             parent.addChild(canopy)
         case .bench:
-            addPreviewBox(
-                size: [size.x, 0.16, size.z],
-                position: [0, size.y * 0.7, 0],
-                color: color,
-                opacity: opacity,
-                to: parent
-            )
-            addPreviewBox(
-                size: [size.x, size.y * 0.7, 0.12],
-                position: [0, size.y * 1.1, -size.z * 0.35],
-                color: color,
-                opacity: opacity,
-                to: parent
-            )
+            break
         case .sidewalk, .road:
             addPreviewBox(size: size, color: color, opacity: opacity, to: parent)
+        }
+        details(kind, size, in: parent, opacity: opacity)
+    }
+
+    // The same local coordinates drive the placement ghost and the finished model.
+    private func details(_ kind: UrbanObjectKind, _ size: SIMD3<Float>, in parent: Entity, opacity: Float?) {
+        func part(_ name: String, _ dimensions: SIMD3<Float>, _ center: SIMD3<Float>, _ color: UrbanColor) {
+            if let opacity {
+                addPreviewBox(size: dimensions * size, position: center * size, color: color, opacity: opacity, to: parent)
+            } else {
+                addBox(name: name, size: dimensions * size, position: center * size, color: color, to: parent)
+            }
+        }
+        switch kind {
+        case .bench:
+            for z: Float in [-0.32, 0, 0.32] {
+                part("BenchSeat", [1,0.075,0.29], [0,0,z], .bench)
+            }
+            for y: Float in [0.23,0.41] {
+                part("BenchBack", [1,0.15,0.1], [0,y,-0.4], .bench)
+            }
+            for x: Float in [-0.36,0.36] {
+                part("BenchLeg", [0.055,0.47,0.7], [x,-0.265,0], .window)
+                part("BenchPost", [0.04,0.53,0.07], [x,0.21,-0.46], .window)
+            }
+        case .building:
+            part("Cornice", [1.02,0.045,1.02], [0,0.48,0], .trim)
+            part("Shopfront", [0.88,0.32,0.015], [0,-0.34,0.501], .window)
+            part("Awning", [0.94,0.035,0.11], [0,-0.16,0.55], .trim)
+            for x: Float in [-0.3,0,0.3] {
+                part("ShopPier", [0.024,0.32,0.02], [x,-0.34,0.505], .trim)
+                part("UpperWindow", [0.19,0.29,0.015], [x,0.16,0.501], .window)
+                part("Sill", [0.22,0.025,0.04], [x,0.01,0.51], .trim)
+            }
+        case .apartmentBlock:
+            for side: Float in [-1,1] {
+                for floor in 0..<5 {
+                    let y = -0.412 + Float(floor) * 0.176
+                    part("SideGlazing", [0.012,0.087,0.62], [side * 0.5,y,0], .window)
+                    part("RearGlazing", [0.32,0.087,0.012], [side * 0.23,y,-0.5], .window)
+                }
+                part("SidePier", [0.024,0.88,0.08], [side * 0.5,-0.06,0], .trim)
+            }
+        case .tree:
+            for side: Float in [-1,1] {
+                let crown = ModelEntity(mesh: .generateSphere(radius: size.x * 0.61),
+                    materials: [material(.tree)])
+                if let opacity { crown.model?.materials = [previewMaterial(.tree, opacity: opacity)] }
+                crown.position = [side * size.x * 0.48, size.y + size.x * (0.6 + side * 0.27), size.z * 0.32]
+                parent.addChild(crown)
+            }
+        default: break
         }
     }
 
@@ -439,8 +500,8 @@ struct StreetSceneBuilder {
             addBox(name: "ApartmentPilaster", size: [0.12, bodyHeight, 0.14], position: [x, -size.y / 2 + bodyHeight / 2, frontZ + 0.02], color: .trim, to: parent)
         }
 
-        addBox(name: "ApartmentRoofParapet", size: [size.x * 1.04, 0.3, size.z * 1.04], position: [0, size.y / 2 - 0.15, 0], color: .trim, to: parent)
-        addBox(name: "ApartmentRoofVolume", size: [size.x * 0.3, 0.7, size.z * 0.36], position: [0, size.y / 2 + 0.35, 0], color: color, to: parent)
+        addBox(name: "ApartmentRoofParapet", size: [size.x * 1.04, 0.3, size.z * 1.04], position: [0, bodyHeight - size.y / 2 + 0.15, 0], color: .trim, to: parent)
+        addBox(name: "ApartmentRoofVolume", size: [size.x * 0.3, 0.7, size.z * 0.36], position: [0, bodyHeight - size.y / 2 + 0.65, 0], color: color, to: parent)
 
         let entryHeight = floorHeight * 0.72
         addBox(name: "ApartmentEntry", size: [size.x * 0.18, entryHeight, 0.1], position: [0, -size.y / 2 + entryHeight / 2 + 0.04, frontZ + 0.04], color: .window, to: parent)
@@ -503,8 +564,8 @@ struct StreetSceneBuilder {
             addPreviewBox(size: [0.12, bodyHeight, 0.14], position: [x, -size.y / 2 + bodyHeight / 2, frontZ + 0.02], color: .trim, opacity: opacity, to: parent)
         }
 
-        addPreviewBox(size: [size.x * 1.04, 0.3, size.z * 1.04], position: [0, size.y / 2 - 0.15, 0], color: .trim, opacity: opacity, to: parent)
-        addPreviewBox(size: [size.x * 0.3, 0.7, size.z * 0.36], position: [0, size.y / 2 + 0.35, 0], color: color, opacity: opacity, to: parent)
+        addPreviewBox(size: [size.x * 1.04, 0.3, size.z * 1.04], position: [0, bodyHeight - size.y / 2 + 0.15, 0], color: .trim, opacity: opacity, to: parent)
+        addPreviewBox(size: [size.x * 0.3, 0.7, size.z * 0.36], position: [0, bodyHeight - size.y / 2 + 0.65, 0], color: color, opacity: opacity, to: parent)
 
         let entryHeight = floorHeight * 0.72
         addPreviewBox(size: [size.x * 0.18, entryHeight, 0.1], position: [0, -size.y / 2 + entryHeight / 2 + 0.04, frontZ + 0.04], color: .window, opacity: opacity, to: parent)
@@ -553,11 +614,13 @@ struct StreetSceneBuilder {
         parent.addChild(indicator)
     }
 
-    private func addBox(name: String, size: SIMD3<Float>, position: SIMD3<Float>, color: UrbanColor, to parent: Entity) {
+    @discardableResult
+    private func addBox(name: String, size: SIMD3<Float>, position: SIMD3<Float>, color: UrbanColor, to parent: Entity) -> ModelEntity {
         let entity = ModelEntity(mesh: .generateBox(size: size), materials: [material(color)])
         entity.name = name
         entity.position = position
         parent.addChild(entity)
+        return entity
     }
 
     private func addPreviewBox(

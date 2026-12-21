@@ -28,7 +28,7 @@ enum PlanHitTester {
         in frame: SitePlanFrame,
         selection: SiteSelection? = nil
     ) -> SitePlanHit {
-        if let node = frame.projection.network.nodes.min(by: {
+        if let node = frame.projection.network.visibleNodes.min(by: {
             distanceSquared(screenPoint, frame.viewport.screenPoint(for: $0.position)) <
             distanceSquared(screenPoint, frame.viewport.screenPoint(for: $1.position))
         }), distanceSquared(screenPoint, frame.viewport.screenPoint(for: node.position)) <= 196 {
