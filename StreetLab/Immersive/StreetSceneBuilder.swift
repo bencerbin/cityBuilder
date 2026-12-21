@@ -142,6 +142,23 @@ struct StreetSceneBuilder {
         let surface = JunctionSurface(site)
         addRoads(to: root, roads: surface.pieces)
         guard let parent = root.findEntity(named: "Roads") else { return }
+        var curbVertices = [SIMD3<Float>]()
+        for curb in surface.curbs {
+            let a = SIMD3<Float>(curb.a.x,0.09,curb.a.y)
+            let b = SIMD3<Float>(curb.b.x,0.09,curb.b.y)
+            let down = SIMD3<Float>(0,-0.13,0)
+            curbVertices += [a,b,b+down,a,b+down,a+down]
+        }
+        if !curbVertices.isEmpty {
+            var mesh = MeshDescriptor()
+            mesh.positions = MeshBuffers.Positions(curbVertices)
+            mesh.primitives = .triangles(curbVertices.indices.map { UInt32($0) })
+            do {
+                let entity = ModelEntity(mesh: try MeshResource.generate(from: [mesh]), materials: [material(.trim)])
+                entity.name = "JunctionCurbs"
+                parent.addChild(entity)
+            } catch { assertionFailure("Curb mesh: \(error)") }
+        }
         for walk in [false,true] {
             let points = surface.faces.filter { $0.sidewalk == walk }.flatMap { $0.points.reversed() }
             guard !points.isEmpty else { continue }

@@ -117,14 +117,87 @@ final class NodeRoadTests: XCTestCase {
         }
     }
 
-    func testShortApproachRetainsBothRoads() throws {
+    func testShortApproachMergesIntoPavement() throws {
         var site = SiteScene(roads: [RoadSegment(length: 80)])
         let joint = try XCTUnwrap(site.insertNode(.zero))
         let far = try XCTUnwrap(site.insertNode([2,0]))
         _ = try XCTUnwrap(site.connect(joint,far))
         let surface = JunctionSurface(site)
-        XCTAssertTrue(surface.unsupported.contains(joint))
-        XCTAssertEqual(surface.pieces,site.roads)
+        XCTAssertFalse(surface.unsupported.contains(joint))
+        XCTAssertEqual(site.roads.last?.length,2)
+        XCTAssertEqual(surface.pieces.count,2)
+        XCTAssertFalse(surface.curbs.isEmpty)
+        try checkEndpoints(site)
+    }
+
+    func testAcuteAndShortJunctionsPartitionSurface() throws {
+        for degrees: Float in [5,15,25,45,90,135] {
+            var site = empty().proposedScene
+            let joint = try XCTUnwrap(site.insertNode(.zero))
+            let angle = degrees * .pi / 180
+            for p: SIMD2<Float> in [[25,0],[25*cos(angle),25*sin(angle)]] {
+                let end = try XCTUnwrap(site.insertNode(p))
+                _ = try XCTUnwrap(site.connect(joint,end))
+            }
+            let original = site
+            let surface = JunctionSurface(site)
+            XCTAssertEqual(site,original)
+            XCTAssertTrue(surface.unsupported.isEmpty)
+            XCTAssertFalse(surface.curbs.isEmpty)
+            assertPartition(surface)
+        }
+    }
+
+    private func assertPartition(_ surface: JunctionSurface) {
+        XCTAssertFalse(surface.faces.isEmpty)
+        for (i,f) in surface.faces.enumerated() {
+            let a = f.points[1]-f.points[0], b = f.points[2]-f.points[0]
+            XCTAssertGreaterThan(a.x*b.y-a.y*b.x,0)
+            for g in surface.faces.dropFirst(i+1) {
+                let separated = [f,g].contains { face in
+                    (0..<3).contains { k in
+                        let edge = face.points[(k+1)%3]-face.points[k]
+                        let n = simd_normalize(SIMD2<Float>(-edge.y,edge.x))
+                        let x = f.points.map { simd_dot(n,$0) }
+                        let y = g.points.map { simd_dot(n,$0) }
+                        return x.max()! <= y.min()! + 0.0001 || y.max()! <= x.min()! + 0.0001
+                    }
+                }
+                XCTAssertTrue(separated)
+            }
+        }
+    }
+
+    func testDisconnectedBendsKeepIndependentSurfaces() throws {
+        var site = empty().proposedScene
+        var firstFaces = [JunctionSurface.Face]()
+        for offset: Float in [0,4] {
+            let joint = try XCTUnwrap(site.insertNode([offset,offset]))
+            for p: SIMD2<Float> in [[offset+20,offset],[offset,offset+20]] {
+                let tip = try XCTUnwrap(site.insertNode(p))
+                _ = try XCTUnwrap(site.connect(joint,tip))
+            }
+            let surface = JunctionSurface(site)
+            if offset == 0 { firstFaces = surface.faces }
+            else {
+                XCTAssertEqual(surface.faces.filter { $0.node == joint }.count, firstFaces.count)
+                XCTAssertEqual(surface.faces.filter { $0.node != joint }, firstFaces)
+            }
+        }
+    }
+
+    func testNearbyJunctionsShareShortLink() throws {
+        var site = SiteScene(roads: [RoadSegment(length: 80)])
+        for z: Float in [-3,3] {
+            let id = try XCTUnwrap(site.insertNode([0,z]))
+            let tip = try XCTUnwrap(site.insertNode([z*10,z]))
+            _ = try XCTUnwrap(site.connect(id,tip))
+        }
+        let surface = JunctionSurface(site)
+        XCTAssertTrue(surface.unsupported.isEmpty)
+        XCTAssertEqual(surface.pieces.count,4)
+        assertPartition(surface)
+        XCTAssertNotNil(StreetSceneBuilder().makeScene(from: site).findEntity(named: "JunctionCurbs"))
     }
     private func empty() -> SceneStore {
         SceneStore(siteScene: SiteScene(urbanScene: UrbanScene(street: .defaultRoad, objects: [])))
