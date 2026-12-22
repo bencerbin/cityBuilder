@@ -186,6 +186,7 @@ final class SceneStore: ObservableObject {
         var siteScene = proposedScene
         siteScene.roads.append(road)
         siteScene.roadNetwork.addFree(road)
+        guard RoadNetworkValidator.validate(siteScene).isEmpty else { return nil }
         siteScene.synchronizeEmbeddedStreet()
         proposedScene = siteScene
         recordHistoryIfNeeded(label: "Add road", before: before)
@@ -285,7 +286,7 @@ final class SceneStore: ObservableObject {
         let before = proposedScene
         var next = before
         edit(&next)
-        guard next != before else { return false }
+        guard next != before, RoadNetworkValidator.validate(next).isEmpty else { return false }
         proposedScene = next
         recordHistoryIfNeeded(label: label, before: before)
         return true
@@ -293,13 +294,13 @@ final class SceneStore: ObservableObject {
 
     func placeNode(_ point: SIMD2<Float>) -> UUID? {
         var result: UUID?
-        editNetwork("Place node") { result = $0.insertNode(point) }
-        return result
+        let changed = editNetwork("Place node") { result = $0.insertNode(point) }
+        return changed ? result : result.flatMap { proposedScene.roadNetwork.node($0)?.id }
     }
 
     func connectNodes(_ start: UUID, _ end: UUID) -> UUID? {
         var result: UUID?
-        editNetwork("Connect nodes") { result = $0.connect(start, end) }
+        guard editNetwork("Connect nodes", { result = $0.connect(start, end) }) else { return nil }
         return result
     }
 
@@ -363,7 +364,7 @@ final class SceneStore: ObservableObject {
         if old.position != new.position || old.length != new.length || old.rotation != new.rotation {
             siteScene.roadNetwork.syncFree(new)
         }
-        guard siteScene.roads != before.roads else { return false }
+        guard siteScene.roads != before.roads, RoadNetworkValidator.validate(siteScene).isEmpty else { return false }
 
         if old.length != new.length || old.crossSection != new.crossSection {
             siteScene.synchronizeEmbeddedStreet()

@@ -1,10 +1,106 @@
 import XCTest
+import SwiftUI
 import RealityKit
 import CoreGraphics
 @testable import StreetLab
 
 @MainActor
 final class NodeRoadTests: XCTestCase {
+    func testNetworkRejectsCorruptDocumentsAndInvalidEdits() throws {
+        let road = RoadSegment(length: 60)
+        let site = SiteScene(roads: [road])
+        func reject(_ issue: RoadNetworkIssue, _ edit: (inout SiteScene) -> Void) throws {
+            var bad = site
+            edit(&bad)
+            XCTAssertTrue(RoadNetworkValidator.validate(bad).contains(issue))
+            let data = try JSONEncoder().encode(bad)
+            XCTAssertThrowsError(try JSONDecoder().decode(SiteScene.self, from: data))
+        }
+        let edge = site.roadNetwork.edges[0], unknown = UUID()
+        try reject(.duplicateRoad(road.id)) { $0.roads.append(road) }
+        try reject(.duplicateNode(edge.start)) { $0.roadNetwork.nodes.append(site.roadNetwork.nodes[0]) }
+        try reject(.duplicateEdge(road.id)) { $0.roadNetwork.edges.append(edge) }
+        try reject(.missingEdge(road.id)) { $0.roadNetwork.edges.removeAll() }
+        try reject(.missingRoad(road.id)) { $0.roads.removeAll() }
+        try reject(.missingNode(unknown)) { $0.roadNetwork.edges[0].end = unknown }
+        try reject(.selfLoop(road.id)) { $0.roadNetwork.edges[0].end = edge.start }
+        try reject(.invalidPrivateEnd(unknown)) { $0.roadNetwork.privateEnds.insert(unknown) }
+        try reject(.endpointMismatch(road.id)) { $0.roads[0].position.x += 2 }
+        try reject(.invalidRoad(road.id)) { $0.roads[0].crossSection.positiveX.parkingWidth = -1 }
+        try reject(.invalidRoad(road.id)) { $0.roads[0].length = 0 }
+        try reject(.invalidNumbering) { $0.roadNetwork.nextNumber = Int.max }
+        let store = SceneStore(siteScene: site)
+        XCTAssertNil(store.addRoad(RoadSegment(length: 5,alignment: .quadratic(localControl: [0.5,1]))))
+        XCTAssertEqual(store.proposedScene,site)
+        XCTAssertFalse(store.canUndo)
+    }
+
+    func testMixedNetworkRepeatedHistoryAndVisualPlan() throws {
+        var road = RoadSegment(length: 90,alignment: .quadratic(localControl: [0.5,0.35]))
+        road.crossSection.negativeX = StreetSideLayout(vehicleLaneWidth: 2.5,sidewalkWidth: 1)
+        let hit = road.point(0.45)
+        let store = SceneStore(siteScene: SiteScene(roads: [road,RoadSegment(position: hit,rotation: .pi/2,length: 90)]))
+        var scenes = [store.proposedScene]
+        let id = try XCTUnwrap(store.placeNode(hit))
+        scenes.append(store.proposedScene)
+        store.moveNode(id,to: hit+[2,1])
+        scenes.append(store.proposedScene)
+        let site = store.proposedScene
+        let size = CGSize(width: 640,height: 540)
+        let frame = SitePlanFrame(site: site,canvasSize: size)
+        let view = Canvas { context,_ in
+            SitePlanRenderer.draw(frame,selection: .road(road.id),startNode: nil,previewPoint: nil,in: &context)
+        }.frame(width: size.width,height: size.height).background(Color.black)
+        let image = try XCTUnwrap(ImageRenderer(content: view).uiImage)
+        let attachment = XCTAttachment(image: image)
+        attachment.name = "Mixed intersection"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        store.deleteRoad(road.id)
+        scenes.append(store.proposedScene)
+        XCTAssertEqual(JunctionSurface(store.proposedScene).types[id],"Three-way")
+        for scene in scenes {
+            XCTAssertTrue(RoadNetworkValidator.validate(scene).isEmpty)
+            XCTAssertEqual(try JSONDecoder().decode(SiteScene.self,from: JSONEncoder().encode(scene)),scene)
+        }
+        for _ in 0..<4 {
+            for scene in scenes.dropLast().reversed() {
+                XCTAssertTrue(store.undo())
+                XCTAssertEqual(store.proposedScene,scene)
+            }
+            for scene in scenes.dropFirst() {
+                XCTAssertTrue(store.redo())
+                XCTAssertEqual(store.proposedScene,scene)
+            }
+        }
+    }
+
+    func testNeighborhoodRuntimeRefresh() throws {
+        var roads = [RoadSegment]()
+        for i in 0..<36 {
+            let p = SIMD2<Float>(Float(i%6)*50,Float(i/6)*90)
+            roads.append(RoadSegment(position: p,length: 70,alignment: i.isMultiple(of: 2)
+                        ? .straight : .quadratic(localControl: [0.5,0.22])))
+        }
+        var site = SiteScene(roads: roads)
+        let runtime = SceneRuntime(assetStore: ImportedAssetStore())
+        let start = Date()
+        let root = runtime.buildScene(from: site)
+        let unchanged = try XCTUnwrap(root.findEntity(named: "Road-\(roads[1].id.uuidString)"))
+        let changed = try XCTUnwrap(root.findEntity(named: "Road-\(roads[0].id.uuidString)"))
+        let built = Date()
+        site.roads[0].alignment = .quadratic(localControl: [0.5,-0.2])
+        runtime.synchronize(with: site)
+        let updated = Date()
+        XCTAssertTrue(root.findEntity(named: unchanged.name) === unchanged)
+        XCTAssertFalse(root.findEntity(named: changed.name) === changed)
+        let attachment = XCTAttachment(string: "Build ms \(built.timeIntervalSince(start)*1000) refresh ms \(updated.timeIntervalSince(built)*1000)")
+        attachment.name = "Neighborhood timings"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        XCTAssertEqual(root.findEntity(named: "Roads")?.children.count,36)
+    }
+
     func testBendHandleThroughHistoryAndRealityKit() throws {
         var site = SiteScene(roads: [RoadSegment(length: 100), RoadSegment(rotation: .pi/2,length: 100)])
         let node = try XCTUnwrap(site.insertNode(.zero))

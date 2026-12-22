@@ -540,7 +540,7 @@ struct SitePlanView: View {
     }
 }
 
-private enum SitePlanRenderer {
+enum SitePlanRenderer {
     static func draw(
         _ frame: SitePlanFrame,
         selection: SiteSelection?,
@@ -573,9 +573,13 @@ private enum SitePlanRenderer {
             )
         }
 
-        for face in projection.surface.faces {
-            let path = polygonPath(face.points, viewport: viewport, size: size)
-            context.fill(path, with: .color(face.sidewalk ? .yellow : .gray))
+        // Fill each material once to avoid antialiasing seams along internal edges.
+        for walk in [false,true] {
+            var path = Path()
+            for face in projection.surface.faces where face.sidewalk == walk {
+                path.addPath(polygonPath(face.points, viewport: viewport, size: size))
+            }
+            context.fill(path, with: .color(walk ? .yellow : .gray))
         }
 
         for object in projection.objects {

@@ -154,23 +154,25 @@ struct SiteScene: Codable, Equatable, Identifiable {
                   roads: try data.decode([RoadSegment].self, forKey: .roads),
                   terrain: try data.decode(TerrainModel.self, forKey: .terrain),
                   urbanScene: try data.decode(UrbanScene.self, forKey: .urbanScene))
-        guard data.contains(.network) else { return }
         let invalid = DecodingError.dataCorruptedError(forKey: .network, in: data,
             debugDescription: "Road endpoints do not match the saved network")
-        if let saved = try? data.decode(RoadNetwork.self, forKey: .network) {
-            guard Set(saved.nodes.map(\.id)).count == saved.nodes.count,
-                  Set(saved.edges.map(\.roadID)) == Set(roads.map(\.id)),
-                  saved.edges.count == roads.count else { throw invalid }
-            for road in roads {
-                guard let edge = saved.edge(road.id), edge.start != edge.end,
-                      let a = saved.node(edge.start), let b = saved.node(edge.end),
-                      simd_distance(a.position,road.point(0)) < 0.001,
-                      simd_distance(b.position,road.point(1)) < 0.001 else { throw invalid }
+        func check(_ scene: SiteScene) throws {
+            if let issue = RoadNetworkValidator.validate(scene).first {
+                throw DecodingError.dataCorruptedError(forKey: .network, in: data,
+                    debugDescription: "Invalid road network: \(issue)")
             }
-            network = saved
+        }
+        guard data.contains(.network) else { try check(self); return }
+        enum Format: String, CodingKey { case edges }
+        if try data.nestedContainer(keyedBy: Format.self, forKey: .network).contains(.edges) {
+            network = try data.decode(RoadNetwork.self, forKey: .network)
+            try check(self)
             return
         }
         let legacy = try data.decode(LegacyNetwork.self, forKey: .network)
+        let roadIDs = Set(roads.map(\.id))
+        guard legacy.attachments.allSatisfy({ roadIDs.contains($0.roadID) }),
+              legacy.nextNumber > 0, legacy.nextNumber < Int.max - 2*roads.count else { throw invalid }
         var net = RoadNetwork(nodes: legacy.nodes, nextNumber: legacy.nextNumber)
         var migrated: [RoadSegment] = []
         for road in roads {
@@ -193,6 +195,7 @@ struct SiteScene: Codable, Equatable, Identifiable {
         }
         roads = migrated
         network = net
+        try check(self)
         synchronizeEmbeddedStreet()
     }
 

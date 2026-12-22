@@ -280,3 +280,54 @@ extension SiteScene {
         return true
     }
 }
+
+enum RoadNetworkIssue: Equatable {
+    case duplicateRoad(UUID), duplicateNode(UUID), duplicateEdge(UUID)
+    case missingRoad(UUID), missingEdge(UUID), missingNode(UUID)
+    case invalidRoad(UUID), invalidNode(UUID), invalidPrivateEnd(UUID)
+    case endpointMismatch(UUID), selfLoop(UUID), invalidNumbering
+}
+
+/// Validate a complete document before publishing it. Standalone visible nodes
+/// are intentional. Corridor IDs survive deletion of the original segment.
+enum RoadNetworkValidator {
+    static func validate(_ site: SiteScene) -> [RoadNetworkIssue] {
+        let network = site.roadNetwork
+        var issues = [RoadNetworkIssue]()
+        var roads = [UUID:RoadSegment]()
+        var nodes = [UUID:SIMD2<Float>]()
+        var degree = [UUID:Int]()
+        var edges = Set<UUID>()
+        if network.nextNumber < 1 || network.nextNumber > Int.max - network.nodes.count - 2 {
+            issues.append(.invalidNumbering)
+        }
+        for road in site.roads {
+            if roads.updateValue(road,forKey: road.id) != nil { issues.append(.duplicateRoad(road.id)) }
+            let layout = road.crossSection
+            let widths = layout.negativeX.segmentsFromCenter + layout.positiveX.segmentsFromCenter
+            if !road.elevation.isFinite || !road.fitsAlignment || !layout.totalWidth.isFinite ||
+                !widths.allSatisfy({ $0.1.isFinite && $0.1 >= 0 }) {
+                issues.append(.invalidRoad(road.id))
+            }
+        }
+        for node in network.nodes {
+            if nodes.updateValue(node.position,forKey: node.id) != nil { issues.append(.duplicateNode(node.id)) }
+            if !node.position.x.isFinite || !node.position.y.isFinite { issues.append(.invalidNode(node.id)) }
+        }
+        for edge in network.edges {
+            if !edges.insert(edge.roadID).inserted { issues.append(.duplicateEdge(edge.roadID)) }
+            if edge.start == edge.end { issues.append(.selfLoop(edge.roadID)) }
+            guard let road = roads[edge.roadID] else { issues.append(.missingRoad(edge.roadID)); continue }
+            for (id,point) in [(edge.start,road.centerline.start),(edge.end,road.centerline.end)] {
+                degree[id,default: 0] += 1
+                guard let position = nodes[id] else { issues.append(.missingNode(id)); continue }
+                if !(simd_distance(position,point) < 0.001) { issues.append(.endpointMismatch(edge.roadID)) }
+            }
+        }
+        for road in site.roads where !edges.contains(road.id) { issues.append(.missingEdge(road.id)) }
+        for id in network.privateEnds where degree[id] != 1 || nodes[id] == nil {
+            issues.append(.invalidPrivateEnd(id))
+        }
+        return issues
+    }
+}

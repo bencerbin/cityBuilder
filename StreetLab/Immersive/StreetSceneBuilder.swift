@@ -1,5 +1,10 @@
+import Foundation
 import RealityKit
 import simd
+
+private struct RenderedRoadPiece: Component {
+    let road: RoadSegment
+}
 
 /// Converts the canonical model into a RealityKit entity hierarchy.
 /// Geometry is intentionally simple: stable entity identity matters more than mesh detail.
@@ -134,14 +139,36 @@ struct StreetSceneBuilder {
     }
 
     func replaceRoads(in root: Entity, site: SiteScene) {
-        root.findEntity(named: "Roads")?.removeFromParent()
         addNetwork(to: root, site: site)
     }
 
     private func addNetwork(to root: Entity, site: SiteScene) {
         let surface = JunctionSurface(site)
-        addRoads(to: root, roads: surface.pieces)
-        guard let parent = root.findEntity(named: "Roads") else { return }
+        let parent: Entity
+        if let existing = root.findEntity(named: "Roads") {
+            parent = existing
+            // Compare the final pieces, since neighboring junctions can change
+            // the cuts even when a canonical road hasn't been edited.
+            var reusable = [UUID:Entity]()
+            for child in Array(existing.children) {
+                guard let piece = child.components[RenderedRoadPiece.self] else {
+                    child.removeFromParent()
+                    continue
+                }
+                reusable[piece.road.id] = child
+            }
+            for road in surface.pieces {
+                let previous = reusable.removeValue(forKey: road.id)
+                if previous?.components[RenderedRoadPiece.self]?.road == road { continue }
+                previous?.removeFromParent()
+                addRoad(road,to: existing)
+            }
+            for child in reusable.values { child.removeFromParent() }
+        } else {
+            addRoads(to: root, roads: surface.pieces)
+            guard let container = root.findEntity(named: "Roads") else { return }
+            parent = container
+        }
         var curbVertices = [SIMD3<Float>]()
         for curb in surface.curbs {
             let a = SIMD3<Float>(curb.a.x,0.09,curb.a.y)
@@ -190,6 +217,7 @@ struct StreetSceneBuilder {
     private func addRoad(_ road: RoadSegment, to parent: Entity) {
         let street = Entity()
         street.name = "Road-\(road.id.uuidString)"
+        street.components.set(RenderedRoadPiece(road: road))
         street.position = [road.position.x, road.elevation, road.position.y]
         street.orientation = simd_quatf(angle: road.rotation, axis: [0, 1, 0])
 
