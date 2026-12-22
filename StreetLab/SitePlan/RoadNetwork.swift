@@ -100,6 +100,12 @@ struct RoadNetwork: Codable, Equatable {
                     elevation: source.elevation, crossSection: source.crossSection,
                     minimumLength: minimum
                   ) else { return nil }
+            if source.alignment != .straight {
+                let lo = source.fraction(at: a.position), hi = source.fraction(at: b.position)
+                guard hi > lo else { return nil }
+                road.alignment = source.portion(from: lo, to: hi).alignment
+                guard road.fitsAlignment else { return nil }
+            }
             road.crossSection.length = road.length
             result.append(road)
             chain.append(RoadEdge(roadID: road.id, corridorID: corridor, start: start, end: end))
@@ -119,12 +125,12 @@ extension RoadSegment {
         }
     }
 
-    var axis: SIMD2<Float> { [sin(rotation), cos(rotation)] }
+    var axis: SIMD2<Float> { centerline.tangent(at: 0) }
     func point(_ fraction: Float) -> SIMD2<Float> {
-        position + axis * ((fraction - 0.5) * length)
+        centerline.point(at: fraction)
     }
     func fraction(at p: SIMD2<Float>) -> Float {
-        min(1, max(0, 0.5 + simd_dot(p - position, axis) / length))
+        centerline.fraction(at: p)
     }
 }
 
@@ -143,7 +149,34 @@ extension SiteScene {
         var crossings = [SIMD2<Float>]()
         for (i, a) in nearby.enumerated() {
             for b in nearby.dropFirst(i + 1) {
-                let normal = SIMD2<Float>(-b.axis.y, b.axis.x)
+                if a.alignment != .straight || b.alignment != .straight {
+                    let sa = a.samples(), sb = b.samples()
+                    for (u,v) in zip(sa,sa.dropFirst()) {
+                        for (w,x) in zip(sb,sb.dropFirst()) {
+                            let d = v.point-u.point, e = x.point-w.point
+                            let n = SIMD2<Float>(-e.y,e.x)
+                            let divisor = simd_dot(d,n)
+                            guard abs(divisor) > 0.000001 else { continue }
+                            let t = simd_dot(w.point-u.point,n)/divisor
+                            guard (0...1).contains(t) else { continue }
+                            var hit = u.point+d*t
+                            let s = simd_dot(hit-w.point,e)/simd_length_squared(e)
+                            guard (0...1).contains(s) else { continue }
+                            for _ in 0..<5 {
+                                let ta = a.fraction(at: hit), tb = b.fraction(at: hit)
+                                let ad = a.centerline.tangent(at: ta), bn = b.centerline.normal(at: tb)
+                                let den = simd_dot(ad,bn)
+                                guard abs(den) > 0.001 else { break }
+                                hit = a.point(ta) + ad * (simd_dot(b.point(tb)-a.point(ta),bn)/den)
+                            }
+                            if [a,b].allSatisfy({ simd_distance($0.centerline.closestPoint(to: hit),hit) < 0.0001 }) {
+                                crossings.append(hit)
+                            }
+                        }
+                    }
+                    continue
+                }
+                let normal = b.centerline.normal(at: 0)
                 let divisor = simd_dot(a.axis, normal)
                 guard abs(divisor) > 0.001 else { continue }
                 let hit = a.position + a.axis * (simd_dot(b.position - a.position, normal) / divisor)
@@ -235,6 +268,8 @@ extension SiteScene {
                     elevation: roads[i].elevation, crossSection: roads[i].crossSection)
             else { return false }
             road.crossSection.length = road.length
+            road.alignment = roads[i].alignment
+            guard road.fitsAlignment else { return false }
             updated[i] = road
             changed.append(i)
         }

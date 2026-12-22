@@ -15,6 +15,7 @@ struct RoadPlanGeometry: Equatable {
     let roadID: UUID
     let strips: [RoadStrip]
     let centerline: [SIMD2<Float>]
+    let curveHandle: SIMD2<Float>
     let outerPolygon: [SIMD2<Float>]
 
     var totalStripWidth: Float {
@@ -28,10 +29,10 @@ struct RoadPlanGeometry: Equatable {
             return centerline.first ?? .zero
         }
 
-        let direction = centerline[1] - centerline[0]
+        let direction = centerline[centerline.count - 1] - centerline[centerline.count - 2]
         let length = simd_length(direction)
         guard length > 0.0001 else {
-            return centerline[1]
+            return centerline[centerline.count - 1]
         }
 
         let normalizedDirection = direction / length
@@ -40,7 +41,7 @@ struct RoadPlanGeometry: Equatable {
             normalizedDirection.x
         )
 
-        return centerline[1]
+        return centerline[centerline.count - 1]
             + normalizedDirection * 3
             + perpendicular * 3
     }
@@ -52,6 +53,17 @@ struct RoadPlanGeometry: Equatable {
     /// RealityKit street builder: local +Z points toward world +X.
     static func make(from road: RoadSegment) -> RoadPlanGeometry {
         let segments = road.crossSection.segments
+        if road.alignment != .straight {
+            let samples = road.samples()
+            func band(_ low: Float, _ high: Float) -> [SIMD2<Float>] {
+                samples.map { $0.offset(low) } + samples.reversed().map { $0.offset(high) }
+            }
+            let strips = segments.map {
+                RoadStrip(kind: $0.kind, side: $0.side, width: $0.width, polygon: band($0.minX,$0.maxX))
+            }
+            return RoadPlanGeometry(roadID: road.id, strips: strips, centerline: samples.map(\.point),
+                curveHandle: road.centerline.point(at: 0.5), outerPolygon: band(-road.crossSection.negativeX.totalWidth,road.crossSection.positiveX.totalWidth))
+        }
         let halfLength = max(0, road.length) / 2
 
         let strips = segments.map { segment in
@@ -80,16 +92,14 @@ struct RoadPlanGeometry: Equatable {
             rotation: road.rotation
         )
 
-        let centerline = [
-            transform([0, -halfLength], position: road.position, rotation: road.rotation),
-            transform([0, halfLength], position: road.position, rotation: road.rotation)
-        ]
+        let line = road.centerline
+        let centerline = [line.start, line.end]
 
         return RoadPlanGeometry(
             roadID: road.id,
             strips: strips,
             centerline: centerline,
-            outerPolygon: outerPolygon
+            curveHandle: road.position, outerPolygon: outerPolygon
         )
     }
 
@@ -121,5 +131,59 @@ struct RoadPlanGeometry: Equatable {
             cosine * localPoint.x + sine * localPoint.y,
             -sine * localPoint.x + cosine * localPoint.y
         )
+    }
+}
+
+struct RoadSample {
+    let point: SIMD2<Float>
+    let right: SIMD2<Float>
+    let distance: Float
+    func offset(_ x: Float) -> SIMD2<Float> { point + right*x }
+}
+
+extension RoadSegment {
+    var fitsAlignment: Bool {
+        centerline.supportsOffsets(leftWidth: crossSection.negativeX.totalWidth,
+                                   rightWidth: crossSection.positiveX.totalWidth)
+    }
+
+    /// Bound midpoint error across the entire strip, including the wider outer edge.
+    func samples(from lower: Float = 0, to upper: Float = 1) -> [RoadSample] {
+        let line = centerline
+        func sample(_ t: Float) -> RoadSample {
+            RoadSample(point: line.point(at: t), right: -line.normal(at: t), distance: line.distance(at: t))
+        }
+        var result = [sample(lower)]
+        func refine(_ lo: Float, _ hi: Float, _ a: RoadSample, _ b: RoadSample, _ depth: Int) {
+            let mid = (lo+hi)/2
+            let m = sample(mid)
+            let offsets: [Float] = [-crossSection.negativeX.totalWidth,0,crossSection.positiveX.totalWidth]
+            let split = simd_dot(a.right,b.right) < 0.998 || offsets.contains {
+                simd_distance(m.offset($0),(a.offset($0)+b.offset($0))/2) > 0.025
+            }
+            if depth < 10 && split {
+                refine(lo,mid,a,m,depth+1)
+                refine(mid,hi,m,b,depth+1)
+            } else { result.append(b) }
+        }
+        refine(lower,upper,result[0],sample(upper),0)
+        return result
+    }
+
+    /// Exact quadratic restriction, including off-centre control points.
+    func portion(from lo: Float, to hi: Float) -> RoadSegment {
+        let line = centerline
+        let a = line.point(at: lo), b = line.point(at: hi)
+        let chord = b-a
+        var piece = self
+        piece.position = (a+b)/2
+        piece.length = simd_length(chord)
+        piece.rotation = atan2(chord.x,chord.y)
+        if alignment != .straight && piece.length > 0 {
+            let d = chord/piece.length
+            let v = (line.point(at: (lo+hi)/2)-piece.position)*(2/piece.length)
+            piece.alignment = .quadratic(localControl: [0.5+simd_dot(v,d),simd_dot(v,[-d.y,d.x])])
+        }
+        return piece
     }
 }

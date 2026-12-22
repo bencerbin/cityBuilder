@@ -91,11 +91,8 @@ enum RoadSnapSolver {
         }
 
         for (index, road) in roads.enumerated() {
-            let geometry = RoadPlanGeometry.make(from: road)
-            guard geometry.centerline.count >= 2 else { continue }
-
-            let negativeEnd = geometry.centerline[0]
-            let positiveEnd = geometry.centerline[1]
+            let negativeEnd = road.centerline.start
+            let positiveEnd = road.centerline.end
             let roadLabel = "Road \(index + 1)"
 
             candidates.append(
@@ -119,11 +116,7 @@ enum RoadSnapSolver {
                 )
             )
 
-            let closest = closestPoint(
-                pointer,
-                onSegmentFrom: negativeEnd,
-                to: positiveEnd
-            )
+            let closest = road.centerline.closestPoint(to: pointer)
             candidates.append(
                 RoadSnapCandidate(
                     position: closest,
@@ -162,17 +155,4 @@ enum RoadSnapSolver {
         }
     }
 
-    private static func closestPoint(
-        _ point: SIMD2<Float>,
-        onSegmentFrom start: SIMD2<Float>,
-        to end: SIMD2<Float>
-    ) -> SIMD2<Float> {
-        let segment = end - start
-        let lengthSquared = simd_dot(segment, segment)
-        guard lengthSquared > 0.000001 else { return start }
-
-        let projection = simd_dot(point - start, segment) / lengthSquared
-        let t = min(max(projection, 0), 1)
-        return start + segment * t
-    }
 }

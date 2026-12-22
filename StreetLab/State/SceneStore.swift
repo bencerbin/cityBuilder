@@ -332,6 +332,13 @@ final class SceneStore: ObservableObject {
         }
     }
 
+    @discardableResult
+    func setRoadAlignment(id: UUID, to alignment: RoadAlignment) -> Bool {
+        mutateRoad(id: id, label: alignment == .straight ? "Straighten road" : "Bend road") {
+            $0.alignment = alignment
+        }
+    }
+
     private func mutateRoad(
         id: UUID,
         label: String,
@@ -350,10 +357,17 @@ final class SceneStore: ObservableObject {
             return false
         }
 
-        siteScene.roadNetwork.syncFree(new)
+        guard new.alignment == .straight || new.fitsAlignment else { return false }
+        if old.alignment != new.alignment,
+           siteScene.roads.contains(where: { new.overlaps($0) }) { return false }
+        if old.position != new.position || old.length != new.length || old.rotation != new.rotation {
+            siteScene.roadNetwork.syncFree(new)
+        }
         guard siteScene.roads != before.roads else { return false }
 
-        siteScene.synchronizeEmbeddedStreet()
+        if old.length != new.length || old.crossSection != new.crossSection {
+            siteScene.synchronizeEmbeddedStreet()
+        }
 
         guard siteScene != before else { return false }
 

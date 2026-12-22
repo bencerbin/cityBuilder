@@ -12,11 +12,11 @@ struct JunctionSurface: Equatable {
         let road: RoadSegment
         let link: RoadAttachment
         let sign: Float
-        var d: SIMD2<Float> { road.axis * sign }
+        var d: SIMD2<Float> { road.centerline.tangent(at: link.atStart ? 0 : 1) * sign }
         var n: SIMD2<Float> { [-d.y,d.x] }
         var left: StreetSideLayout { sign > 0 ? road.crossSection.negativeX : road.crossSection.positiveX }
         var right: StreetSideLayout { sign > 0 ? road.crossSection.positiveX : road.crossSection.negativeX }
-        var station: Float { link.atStart ? 0 : road.length }
+        var station: Float { link.atStart ? 0 : road.centerline.length }
         var angle: Float { atan2(d.y,d.x) }
     }
     var faces = [Face]()
@@ -58,7 +58,7 @@ struct JunctionSurface: Equatable {
                 guard polygon.count >= 3 else { return }
                 patches.append(Patch(node: node.id, walk: walk, polygon: polygon))
             }
-            var reach = arms.map { min($0.road.length, max($0.left.totalWidth, $0.right.totalWidth)) }
+            var reach = arms.map { min($0.road.centerline.length, max($0.left.totalWidth, $0.right.totalWidth)) }
             for i in arms.indices {
                 let j = (i+1) % arms.count
                 let a = arms[i], b = arms[j]
@@ -67,10 +67,10 @@ struct JunctionSurface: Equatable {
                 if sine > 0 {
                     // Project both outer corners onto each finite arm. Nearly parallel
                     // approaches may share their entire length.
-                    let da = sine < 0.00001 && cosine > 0 ? a.road.length : (r + cosine*l)/sine
-                    let db = sine < 0.00001 && cosine > 0 ? b.road.length : (l + cosine*r)/sine
-                    reach[i] = min(a.road.length, max(reach[i], da))
-                    reach[j] = min(b.road.length, max(reach[j], db))
+                    let da = sine < 0.00001 && cosine > 0 ? a.road.centerline.length : (r + cosine*l)/sine
+                    let db = sine < 0.00001 && cosine > 0 ? b.road.centerline.length : (l + cosine*r)/sine
+                    reach[i] = min(a.road.centerline.length, max(reach[i], da))
+                    reach[j] = min(b.road.centerline.length, max(reach[j], db))
                 } else if sine < -0.00001 {
                     // Bridge the outside of a bend with a bevel.
                     let join = node.continuousSidewalks && min(a.left.sidewalkWidth,b.right.sidewalkWidth) > 0
@@ -83,9 +83,20 @@ struct JunctionSurface: Equatable {
             for (i,arm) in arms.enumerated() {
                 let end = arm.station + arm.sign * reach[i]
                 cuts[arm.road.id,default: []].append(min(end,arm.station)...max(end,arm.station))
+                let line = arm.road.centerline
+                let lo = line.parameter(atDistance: min(arm.station,end))
+                let hi = line.parameter(atDistance: max(arm.station,end))
+                let samples = arm.road.samples(from: lo, to: hi)
                 let offset = arm.d * reach[i]
                 func strip(_ low: Float, _ high: Float, walk: Bool = false) {
                     guard high > low else { return }
+                    if arm.road.alignment != .straight {
+                        let x = -arm.sign * low, y = -arm.sign * high
+                        for (a,b) in zip(samples,samples.dropFirst()) {
+                            add([a.offset(x),b.offset(x),b.offset(y),a.offset(y)], walk: walk)
+                        }
+                        return
+                    }
                     let p = origin + arm.n * low, q = origin + arm.n * high
                     add([p,p+offset,q+offset,q], walk: walk)
                 }
@@ -116,8 +127,14 @@ struct JunctionSurface: Equatable {
             var start: Float = 0
             func appendPiece(to end: Float) {
                 guard end-start > 0.0001 else { return }
+                if road.alignment != .straight {
+                    let line = road.centerline
+                    pieces.append(road.portion(from: line.parameter(atDistance: start),
+                                               to: line.parameter(atDistance: end)))
+                    return
+                }
                 var piece = road
-                piece.position = road.point((start+end)/(2*road.length))
+                piece.position = road.point((start+end)/(2*road.centerline.length))
                 piece.length = end-start
                 pieces.append(piece)
             }
@@ -125,7 +142,7 @@ struct JunctionSurface: Equatable {
                 appendPiece(to: cut.lowerBound)
                 start = max(start,cut.upperBound)
             }
-            appendPiece(to: road.length)
+            appendPiece(to: road.centerline.length)
         }
     }
 

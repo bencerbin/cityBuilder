@@ -5,6 +5,287 @@ import CoreGraphics
 
 @MainActor
 final class NodeRoadTests: XCTestCase {
+    func testBendHandleThroughHistoryAndRealityKit() throws {
+        var site = SiteScene(roads: [RoadSegment(length: 100), RoadSegment(rotation: .pi/2,length: 100)])
+        let node = try XCTUnwrap(site.insertNode(.zero))
+        let road = site.roads[0]
+        let store = SceneStore(siteScene: site)
+        let runtime = SceneRuntime(assetStore: ImportedAssetStore())
+        let root = runtime.buildScene(from: site)
+        let name = "Road-\(road.id.uuidString)"
+        let original = try XCTUnwrap(root.findEntity(named: name))
+        let size = CGSize(width: 1000,height: 800)
+        let frame = SitePlanFrame(site: site,canvasSize: size)
+        let p = frame.viewport.screenPoint(for: road.position)
+        XCTAssertEqual(PlanHitTester.hitTest(screenPoint: p,in: frame,selection: .road(road.id)),.curvature(road.id))
+        XCTAssertEqual(PlanHitTester.hitTest(screenPoint: frame.viewport.screenPoint(for: .zero),
+            in: frame,selection: .road(road.id)),.node(node))
+        store.beginHistoryTransaction("Bend road")
+        for i in 1...8 {
+            let shape = try XCTUnwrap(RoadCurveSolver.resolve(road,delta: [-Float(i),0],snap: 0.2))
+            XCTAssertTrue(store.setRoadAlignment(id: road.id,to: shape))
+        }
+        store.endHistoryTransaction()
+        let bent = store.proposedScene
+        XCTAssertEqual(bent.roadNetwork,site.roadNetwork)
+        XCTAssertEqual(bent.roads.dropFirst(),site.roads.dropFirst())
+        try checkEndpoints(bent)
+        let plan = SitePlanFrame(site: bent,canvasSize: size)
+        let handle = plan.projection.roads[0].curveHandle
+        XCTAssertEqual(handle.x,-8,accuracy: 0.001)
+        XCTAssertEqual(PlanHitTester.hitTest(screenPoint: plan.viewport.screenPoint(for: handle),
+            in: plan,selection: .roadStrip(road.id,.positiveX,.vehicleLane)),.curvature(road.id))
+        XCTAssertEqual(plan.projection.surface.types[node],"Four-way")
+        runtime.synchronize(with: bent)
+        let curved = try XCTUnwrap(root.findEntity(named: name))
+        XCTAssertFalse(curved === original)
+        XCTAssertNotNil(root.findEntity(named: "JunctionPavement"))
+        XCTAssertTrue(store.undo())
+        XCTAssertFalse(store.canUndo)
+        XCTAssertEqual(store.proposedScene,site)
+        runtime.synchronize(with: store.proposedScene)
+        let restored = try XCTUnwrap(root.findEntity(named: name))
+        XCTAssertEqual(original.position,restored.position)
+        XCTAssertTrue(store.redo())
+        XCTAssertEqual(store.proposedScene,bent)
+        runtime.synchronize(with: store.proposedScene)
+        XCTAssertEqual(root.findEntity(named: name)?.position,curved.position)
+        XCTAssertTrue(store.setRoadAlignment(id: road.id,to: .straight))
+        XCTAssertEqual(store.proposedScene,site)
+        XCTAssertTrue(store.undo())
+        XCTAssertEqual(store.proposedScene,bent)
+    }
+
+    func testShortRoadMidpointAndCancelledBend() throws {
+        let road = RoadSegment(length: 2)
+        let site = SiteScene(roads: [road])
+        let frame = SitePlanFrame(site: site,canvasSize: CGSize(width: 240,height: 240))
+        for (point,expected) in [(road.position,SitePlanHit.curvature(road.id)),
+                                 (road.point(1),SitePlanHit.roadEnd(road.id,.positive))] {
+            XCTAssertEqual(PlanHitTester.hitTest(screenPoint: frame.viewport.screenPoint(for: point),
+                                                in: frame,selection: .road(road.id)),expected)
+        }
+        let store = SceneStore(siteScene: site)
+        store.beginHistoryTransaction("Bend road")
+        for x: Float in [1,0] {
+            let alignment = try XCTUnwrap(RoadCurveSolver.resolve(road,delta: [x,0],snap: 0.01))
+            XCTAssertTrue(store.setRoadAlignment(id: road.id,to: alignment))
+        }
+        store.endHistoryTransaction()
+        XCTAssertFalse(store.canUndo)
+    }
+
+    func testBendProjectionSnapAndLimits() throws {
+        var road = RoadSegment(rotation: 0.7,length: 32)
+        let normal = road.centerline.normal(at: 0)
+        XCTAssertEqual(RoadCurveSolver.resolve(road,delta: road.centerline.tangent(at: 0)*5,snap: 0.1),.straight)
+        XCTAssertNil(RoadCurveSolver.resolve(road,delta: [.nan,0],snap: 0.1))
+        for sign: Float in [-1,1] {
+            road.alignment = try XCTUnwrap(RoadCurveSolver.resolve(road,delta: normal*sign*500,snap: 0.1))
+            XCTAssertTrue(road.fitsAlignment)
+            XCTAssertGreaterThan(RoadCurveSolver.offset(road)*sign,0)
+            let reset = normal * (0.05-RoadCurveSolver.offset(road))
+            XCTAssertEqual(RoadCurveSolver.resolve(road,delta: reset,snap: 0.1),.straight)
+        }
+        road.alignment = .quadratic(localControl: [0.32,0.15])
+        let moved = try XCTUnwrap(RoadCurveSolver.resolve(road,delta: normal*2,snap: 0.1))
+        guard case .quadratic(let c) = moved else { return XCTFail() }
+        XCTAssertEqual(c.x,0.32)
+        XCTAssertEqual(c.y,0.275,accuracy: 0.00001)
+        let store = SceneStore(siteScene: SiteScene(roads: [road]))
+        XCTAssertFalse(store.setRoadAlignment(id: road.id,to: .quadratic(localControl: [0.5,10])))
+        XCTAssertFalse(store.canUndo)
+    }
+
+    func testCurvedStripPlanAndMeshAgreement() throws {
+        var road = RoadSegment(position: [3,5],rotation: 0.42,length: 80,elevation: 2,
+                               alignment: .quadratic(localControl: [0.5,0.45]))
+        road.crossSection.positiveX.parkingWidth = 0
+        let site = SiteScene(roads: [road])
+        let frame = SitePlanFrame(site: site,canvasSize: CGSize(width: 900,height: 900))
+        let plan = try XCTUnwrap(frame.projection.roads.first)
+        let line = road.centerline
+        XCTAssertGreaterThan(plan.centerline.count,2)
+        XCTAssertEqual(plan.centerline.last,line.end)
+        XCTAssertEqual(PlanHitTester.hitTest(worldPoint: road.position,in: frame.projection),.empty)
+        let p = line.point(at: 0.5)
+        XCTAssertEqual(PlanHitTester.hitTest(worldPoint: p+line.normal(at: 0.5),in: frame.projection),
+                       .roadStrip(road.id,.negativeX,.vehicleLane))
+        let snap = try XCTUnwrap(RoadSnapSolver.resolve(pointer: p,roads: [road],viewport: frame.viewport))
+        XCTAssertLessThan(simd_distance(snap.position,p),0.001)
+        let root = StreetSceneBuilder().makeScene(from: site)
+        let entity = try XCTUnwrap(root.findEntity(named: "Road-\(road.id.uuidString)"))
+        XCTAssertEqual(entity.position.y,2)
+        XCTAssertEqual(entity.children.count,plan.strips.count)
+        for strip in plan.strips {
+            let child = try XCTUnwrap(entity.findEntity(named: "\(strip.kind.rawValue)-\(strip.side.rawValue)"))
+            let bounds = child.visualBounds(relativeTo: entity)
+            let local = strip.polygon.map { simd_dot($0-road.position,-line.normal(at: 0.5)) }
+            XCTAssertEqual(bounds.min.x,local.min()!,accuracy: 0.001)
+            XCTAssertEqual(bounds.max.x,local.max()!,accuracy: 0.001)
+            for k in plan.centerline.indices {
+                let width = simd_distance(strip.polygon[k],strip.polygon[strip.polygon.count-1-k])
+                XCTAssertEqual(width,strip.width,accuracy: 0.0001)
+            }
+        }
+        for name in ["Curb","CycleLine","CenterDash","BayLine"] {
+            XCTAssertNotNil(entity.findEntity(named: name))
+        }
+    }
+
+    func testCurvedCrossingSplitTrimAndMove() throws {
+        let road = RoadSegment(length: 80,alignment: .quadratic(localControl: [0.4,0.32]))
+        let hit = road.point(0.4)
+        let other = RoadSegment(position: hit,rotation: .pi/2,length: 80)
+        var site = SiteScene(roads: [road,other])
+        let target = try XCTUnwrap(site.nodeTarget(hit+[0.1,0.1],radius: 1))
+        XCTAssertLessThan(simd_distance(target,hit),0.001)
+        let joint = try XCTUnwrap(site.insertNode(target))
+        try checkEndpoints(site)
+        XCTAssertEqual(site.roadNetwork.links(joint).count,4)
+        let surface = JunctionSurface(site)
+        XCTAssertEqual(surface.types[joint],"Four-way")
+        XCTAssertTrue(surface.unsupported.isEmpty)
+        assertPartition(surface)
+        let bends = surface.pieces.filter { $0.alignment != .straight }
+        XCTAssertEqual(bends.count,2)
+        for piece in bends {
+            for s in piece.samples() {
+                XCTAssertLessThan(simd_distance(s.point,road.centerline.closestPoint(to: s.point)),0.001)
+            }
+            let end = [piece.point(0),piece.point(1)].min { simd_distance($0,hit)<simd_distance($1,hit) }!
+            let edge = end + road.centerline.normal(at: road.fraction(at: end))*road.crossSection.negativeX.totalWidth
+            XCTAssertTrue(surface.faces.flatMap(\.points).contains { simd_distance($0,edge)<0.001 })
+        }
+        let root = StreetSceneBuilder().makeScene(from: site)
+        XCTAssertNotNil(root.findEntity(named: "JunctionCurbs"))
+        let alignments = site.roads.map(\.alignment)
+        XCTAssertTrue(site.reposition(joint,to: hit+[1,1]))
+        XCTAssertEqual(site.roads.map(\.alignment),alignments)
+        try checkEndpoints(site)
+        XCTAssertEqual(try JSONDecoder().decode(SiteScene.self,from: JSONEncoder().encode(site)),site)
+    }
+
+    func testQuadraticFrameLengthAndProjection() throws {
+        for c: SIMD2<Float> in [[0.5,0.4],[0.25,-0.7],[0.8,1.6],[0.5,0],[0.2,0]] {
+            let road = RoadSegment(position: [7,-12], rotation: 0.73, length: 40,
+                                   alignment: .quadratic(localControl: c))
+            XCTAssertEqual(try JSONDecoder().decode(RoadSegment.self, from: JSONEncoder().encode(road)), road)
+            let line = road.centerline
+            let d = SIMD2<Float>(sin(road.rotation),cos(road.rotation))
+            let n = SIMD2<Float>(-d.y,d.x)
+            let control = line.start + (d*c.x+n*c.y)*40
+            XCTAssertEqual(line.point(at: 0),road.position-d*20)
+            XCTAssertEqual(line.point(at: 1),road.position+d*20)
+            XCTAssertGreaterThanOrEqual(line.length,40)
+            var previous = line.start
+            var measured = 0.0
+            for i in 1...2000 {
+                let t = Float(i)/2000
+                let a = line.start + (control-line.start)*t
+                let b = control + (line.end-control)*t
+                let p = a + (b-a)*t
+                measured += Double(simd_distance(previous,p))
+                previous = p
+                if i % 200 == 0 {
+                    XCTAssertLessThan(simd_distance(p,line.point(at: t)),0.0001)
+                    XCTAssertEqual(line.distance(at: t),Float(measured),accuracy: 0.0002)
+                    XCTAssertEqual(line.parameter(atDistance: Float(measured)),t,accuracy: 0.0001)
+                    XCTAssertEqual(line.fraction(at: p),t,accuracy: 0.0001)
+                    XCTAssertEqual(simd_length(line.tangent(at: t)),1,accuracy: 0.00001)
+                    XCTAssertEqual(simd_dot(line.tangent(at: t),line.normal(at: t)),0,accuracy: 0.00001)
+                }
+            }
+            for p: SIMD2<Float> in [[0,0],[50,10],[-10,30],[-100,-100]] {
+                let best = simd_distance(line.closestPoint(to: p),p)
+                for i in 0...200 {
+                    XCTAssertLessThanOrEqual(best,simd_distance(line.point(at: Float(i)/200),p)+0.0001)
+                }
+            }
+        }
+    }
+
+    func testQuadraticSubdivisionAndReversal() throws {
+        var road = RoadSegment(rotation: 1.3, length: 60, alignment: .quadratic(localControl: [0.27,0.65]))
+        let line = road.centerline
+        road.rotation += .pi
+        road.alignment = road.alignment.reversed
+        XCTAssertNil(line.split(at: 0))
+        XCTAssertNil(line.split(at: 1))
+        for t: Float in [0.1,0.43,0.9] {
+            let parts = try XCTUnwrap(line.split(at: t))
+            XCTAssertEqual(parts.left.length+parts.right.length,line.length,accuracy: 0.0001)
+            XCTAssertLessThan(simd_distance(parts.left.tangent(at: 1),parts.right.tangent(at: 0)),0.0001)
+            for i in 0...100 {
+                let u = Float(i)/100
+                let point = u < t ? parts.left.point(at: u/t) : parts.right.point(at: (u-t)/(1-t))
+                XCTAssertLessThan(simd_distance(point,line.point(at: u)),0.0001)
+                XCTAssertLessThan(simd_distance(road.centerline.point(at: 1-u),line.point(at: u)),0.0001)
+            }
+        }
+    }
+
+    func testCurveOffsetLimitAndInvalidGeometry() {
+        func valid(_ c: SIMD2<Float>, _ left: Float, _ right: Float) -> Bool {
+            RoadSegment(length: 40, alignment: .quadratic(localControl: c)).centerline
+                .supportsOffsets(leftWidth: left,rightWidth: right)
+        }
+        XCTAssertTrue(valid([0.5,1],12,9))
+        XCTAssertFalse(valid([0.5,1],2,10))
+        XCTAssertFalse(valid([0.5,-1],11,2))
+        XCTAssertFalse(valid([1.2,0],0,0))
+        XCTAssertFalse(valid([.nan,0],1,1))
+        XCTAssertFalse(valid([0.5,0],-1,1))
+        XCTAssertTrue(valid([0.5,0],20,20))
+    }
+
+    func testStraightCenterlineMatchesLegacyGeometry() {
+        for angle: Float in [0, .pi/2, -.pi/3, .pi, 0.47] {
+            let road = RoadSegment(position: [4,-7], rotation: angle, length: 38)
+            let line = road.centerline
+            let d = SIMD2<Float>(sin(angle),cos(angle))
+            let start = road.position - d * 19
+            let end = road.position + d * 19
+            XCTAssertEqual(line.start,start)
+            XCTAssertEqual(line.end,end)
+            XCTAssertEqual(line.length,38)
+            XCTAssertEqual(RoadPlanGeometry.make(from: road).centerline,[start,end])
+            XCTAssertEqual(line.point(atDistance: 19),road.position)
+            XCTAssertEqual(line.point(atDistance: -1),start)
+            XCTAssertEqual(line.point(atDistance: 40),end)
+            let n = line.normal(at: 0.5)
+            XCTAssertEqual(simd_dot(line.tangent(at: 0.5),n),0,accuracy: 0.00001)
+            XCTAssertEqual(simd_length(n),1,accuracy: 0.00001)
+            XCTAssertLessThan(simd_distance(line.closestPoint(to: road.position + n * 8),road.position),0.00001)
+        }
+        let zero = RoadSegment(length: 0).centerline
+        XCTAssertEqual(zero.closestPoint(to: [7,8]),zero.start)
+    }
+
+    func testLegacyAlignmentPreservesJunctionAndRealityKit() throws {
+        var site = SiteScene(roads: [RoadSegment(length: 80), RoadSegment(rotation: .pi/2,length: 80)])
+        _ = try XCTUnwrap(site.insertNode(.zero))
+        let data = try JSONEncoder().encode(site)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String:Any])
+        var roads = try XCTUnwrap(json["roads"] as? [[String:Any]])
+        for i in roads.indices { XCTAssertNotNil(roads[i].removeValue(forKey: "alignment")) }
+        json["roads"] = roads
+        let old = try JSONDecoder().decode(SiteScene.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertTrue(old.roads.allSatisfy { $0.alignment == .straight })
+        XCTAssertEqual(old,site)
+        XCTAssertEqual(JunctionSurface(old),JunctionSurface(site))
+        let builder = StreetSceneBuilder()
+        let before = builder.makeScene(from: site)
+        let after = builder.makeScene(from: old)
+        for piece in JunctionSurface(site).pieces {
+            let name = "Road-\(piece.id.uuidString)"
+            let a = try XCTUnwrap(before.findEntity(named: name))
+            let b = try XCTUnwrap(after.findEntity(named: name))
+            XCTAssertEqual(a.position,b.position)
+            XCTAssertEqual(a.visualBounds(relativeTo: a).extents,b.visualBounds(relativeTo: b).extents)
+        }
+    }
+
     func testDemoDetailsAndShortRoadMarkings() {
         let builder = StreetSceneBuilder()
         let root = builder.makeScene(from: UrbanScene.demo.embeddedAsSiteScene())

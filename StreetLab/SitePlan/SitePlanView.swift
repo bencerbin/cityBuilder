@@ -186,6 +186,9 @@ struct SitePlanView: View {
                                     )
                                 }
 
+                                if let session = dragSession, session.isBending {
+                                    updateDrag(session, at: value.location)
+                                }
                                 sceneStore.endHistoryTransaction()
                                 dragSession = nil
                                 rotationSession = nil
@@ -200,7 +203,7 @@ struct SitePlanView: View {
 
                 networkControls.font(.caption)
                 if interactionMode.allowsRoadEditor,
-                   dragSession == nil,
+                   dragSession == nil || dragSession?.isBending == true,
                    rotationSession == nil,
                    boundaryResizeSession == nil,
                    let selectedRoadID {
@@ -344,7 +347,7 @@ struct SitePlanView: View {
             sceneStore.selection = .road(roadID)
         case .roadStrip(let roadID, let side, let kind):
             sceneStore.selection = .roadStrip(roadID, side, kind)
-        case .roadEnd(let roadID, _), .roadRotation(let roadID):
+        case .curvature(let roadID), .roadEnd(let roadID, _), .roadRotation(let roadID):
             sceneStore.selection = .road(roadID)
         case .empty:
             sceneStore.selection = nil
@@ -470,6 +473,11 @@ struct SitePlanView: View {
                 initialRoadPosition: road.position
             )
 
+        case .curvature(let id):
+            guard let road = sceneStore.road(with: id) else { return nil }
+            sceneStore.beginHistoryTransaction("Bend road")
+            return SitePlanDragSession(target: .curvature(road), viewport: frame.viewport,
+                startWorldPoint: startWorldPoint, initialObjectPosition: nil, initialRoadPosition: nil)
         case .roadRotation:
             return nil
 
@@ -487,6 +495,11 @@ struct SitePlanView: View {
         let delta = worldPoint - session.startWorldPoint
 
         switch session.target {
+        case .curvature(let road):
+            let snap = session.viewport.worldDistance(forScreenDistance: 4)
+            if let shape = RoadCurveSolver.resolve(road, delta: delta, snap: snap) {
+                sceneStore.setRoadAlignment(id: road.id, to: shape)
+            }
         case .node(let id):
             if let start = session.initialRoadPosition { sceneStore.moveNode(id, to: start + delta) }
         case .object(let objectID):
@@ -807,8 +820,17 @@ private enum SitePlanRenderer {
         }
 
         if let roadID = selectedRoadID(from: selection),
-           !projection.network.connected(roadID),
            let road = projection.roads.first(where: { $0.roadID == roadID }) {
+            let p = viewport.screenPoint(for: road.curveHandle)
+            var diamond = Path()
+            diamond.move(to: CGPoint(x: p.x,y: p.y-10))
+            diamond.addLine(to: CGPoint(x: p.x+10,y: p.y))
+            diamond.addLine(to: CGPoint(x: p.x,y: p.y+10))
+            diamond.addLine(to: CGPoint(x: p.x-10,y: p.y))
+            diamond.closeSubpath()
+            context.fill(diamond,with: .color(.purple))
+            context.stroke(diamond,with: .color(.white),lineWidth: 2)
+            guard !projection.network.connected(roadID) else { return }
             drawRoadResizeHandles(
                 for: road,
                 in: &context,
@@ -845,7 +867,7 @@ private enum SitePlanRenderer {
         in context: inout GraphicsContext,
         viewport: PlanViewport
     ) {
-        for point in road.centerline {
+        for point in [road.centerline.first,road.centerline.last].compactMap({ $0 }) {
             let mapped = viewport.screenPoint(for: point)
             let radius: CGFloat = 7
             let handle = Path(

@@ -27,6 +27,8 @@ struct RoadSegment: Identifiable, Codable, Equatable {
     var length: Float
     var elevation: Float
     var crossSection: StreetLayout
+    var alignment: RoadAlignment
+    var centerline: RoadCenterline { RoadCenterline(self) }
 
     init(
         id: UUID = UUID(),
@@ -34,7 +36,8 @@ struct RoadSegment: Identifiable, Codable, Equatable {
         rotation: Float = 0,
         length: Float = StreetLayout.defaultRoad.length,
         elevation: Float = 0,
-        crossSection: StreetLayout = .defaultRoad
+        crossSection: StreetLayout = .defaultRoad,
+        alignment: RoadAlignment = .straight
     ) {
         self.id = id
         self.position = position
@@ -42,6 +45,18 @@ struct RoadSegment: Identifiable, Codable, Equatable {
         self.length = length
         self.elevation = elevation
         self.crossSection = crossSection
+        self.alignment = alignment
+    }
+
+    init(from decoder: Decoder) throws {
+        let data = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(id: try data.decode(UUID.self, forKey: .id),
+                  position: try data.decode(SIMD2<Float>.self, forKey: .position),
+                  rotation: try data.decode(Float.self, forKey: .rotation),
+                  length: try data.decode(Float.self, forKey: .length),
+                  elevation: try data.decode(Float.self, forKey: .elevation),
+                  crossSection: try data.decode(StreetLayout.self, forKey: .crossSection),
+                  alignment: try data.decodeIfPresent(RoadAlignment.self, forKey: .alignment) ?? .straight)
     }
 }
 

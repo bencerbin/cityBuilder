@@ -12,6 +12,7 @@ enum SitePlanHit: Equatable {
     case road(UUID)
     case roadStrip(UUID, StreetSectionSide, StreetSectionKind)
     case roadEnd(UUID, RoadEnd)
+    case curvature(UUID)
     case roadRotation(UUID)
     case empty
     case node(UUID)
@@ -28,6 +29,18 @@ enum PlanHitTester {
         in frame: SitePlanFrame,
         selection: SiteSelection? = nil
     ) -> SitePlanHit {
+        // On short segments the hit circles overlap. Prefer the closest control.
+        if let id = selectedRoadID(from: selection),
+           let road = frame.projection.roads.first(where: { $0.roadID == id }),
+           let first = road.centerline.first, let last = road.centerline.last {
+            let distance = distanceSquared(screenPoint,frame.viewport.screenPoint(for: road.curveHandle))
+            if distance <= 144,
+               [first,last,road.rotationHandlePoint].allSatisfy({
+                   distance < distanceSquared(screenPoint,frame.viewport.screenPoint(for: $0))
+               }), !frame.projection.network.visibleNodes.contains(where: {
+                   distanceSquared(screenPoint,frame.viewport.screenPoint(for: $0.position)) <= distance
+               }) { return .curvature(id) }
+        }
         if let node = frame.projection.network.visibleNodes.min(by: {
             distanceSquared(screenPoint, frame.viewport.screenPoint(for: $0.position)) <
             distanceSquared(screenPoint, frame.viewport.screenPoint(for: $1.position))
@@ -61,6 +74,7 @@ enum PlanHitTester {
         }
 
         let worldPoint = frame.viewport.worldPoint(from: screenPoint)
+
         return hitTest(worldPoint: worldPoint, in: frame.projection)
     }
 
@@ -104,10 +118,11 @@ enum PlanHitTester {
         guard road.centerline.count >= 2 else { return nil }
 
         let negative = viewport.screenPoint(for: road.centerline[0])
-        let positive = viewport.screenPoint(for: road.centerline[1])
+        let positive = viewport.screenPoint(for: road.centerline[road.centerline.count - 1])
         let hitRadius: CGFloat = 14
 
-        if distanceSquared(screenPoint, negative) <= hitRadius * hitRadius {
+        if distanceSquared(screenPoint, negative) <= hitRadius * hitRadius,
+           distanceSquared(screenPoint, negative) <= distanceSquared(screenPoint, positive) {
             return .roadEnd(road.roadID, .negative)
         }
         if distanceSquared(screenPoint, positive) <= hitRadius * hitRadius {

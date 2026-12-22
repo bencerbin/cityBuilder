@@ -28,19 +28,31 @@ struct RoadEditorView: View {
                             .font(.headline)
                         Spacer()
                         VStack(alignment: .trailing, spacing: 2) {
-                            Text("\(road.length, specifier: "%.1f") m long")
+                            Text("\(road.centerline.length, specifier: "%.1f") m long")
                             Text("\(road.crossSection.totalWidth, specifier: "%.1f") m wide")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
                     }
 
-                    Button("Delete road", role: .destructive) { sceneStore.deleteRoad(roadID) }
+                    HStack {
+                        Image(systemName: "diamond.fill").foregroundStyle(.purple)
+                        Text("Drag the diamond to bend")
+                        Spacer()
+                        Text("\(RoadCurveSolver.offset(road), specifier: "%.1f") m offset")
+                            .monospacedDigit()
+                    }.font(.caption)
+                    HStack {
+                        Button("Straighten") { sceneStore.setRoadAlignment(id: roadID, to: .straight) }
+                            .disabled(road.alignment == .straight)
+                        Spacer()
+                        Button("Delete road", role: .destructive) { sceneStore.deleteRoad(roadID) }
+                    }
                     if sceneStore.proposedScene.roadNetwork.connected(roadID) {
                         Text("Move endpoint nodes to reshape this road. Disconnect to edit freely.").font(.caption)
                     } else {
                     HStack(spacing: 16) {
-                        Text("Length")
+                        Text(road.alignment == .straight ? "Length" : "Chord")
                             .frame(width: 54, alignment: .leading)
                         Slider(
                             value: lengthBinding,

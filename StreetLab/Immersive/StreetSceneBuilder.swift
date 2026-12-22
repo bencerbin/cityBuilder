@@ -193,6 +193,7 @@ struct StreetSceneBuilder {
         street.position = [road.position.x, road.elevation, road.position.y]
         street.orientation = simd_quatf(angle: road.rotation, axis: [0, 1, 0])
 
+        let samples = road.alignment == .straight ? [] : road.samples()
         for segment in road.crossSection.segments {
             let height: Float
             let y: Float
@@ -219,6 +220,11 @@ struct StreetSceneBuilder {
 
             let centerX = (segment.minX + segment.maxX) / 2
             let name = "\(segment.kind.rawValue)-\(segment.side.rawValue)"
+            if !samples.isEmpty {
+                addCurvedStrip(segment, name: name, samples: samples, road: road,
+                               top: y + height/2, height: height, color: color, to: street)
+                continue
+            }
             let strip = addBox(
                 name: name,
                 size: [segment.width, height, road.length],
@@ -249,6 +255,79 @@ struct StreetSceneBuilder {
         }
 
         parent.addChild(street)
+    }
+
+    private func addCurvedStrip(_ segment: StreetSectionSegment, name: String,
+                                samples: [RoadSample], road: RoadSegment, top: Float,
+                                height: Float, color: UrbanColor, to street: Entity) {
+        let axis = SIMD2<Float>(sin(road.rotation),cos(road.rotation))
+        let right = SIMD2<Float>(axis.y,-axis.x)
+        func vertex(_ s: RoadSample, _ x: Float, _ y: Float) -> SIMD3<Float> {
+            let p = s.offset(x)-road.position
+            return [simd_dot(p,right),y,simd_dot(p,axis)]
+        }
+        var vertices = [SIMD3<Float>]()
+        func quad(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>, _ d: SIMD3<Float>) {
+            vertices += [a,b,c,a,c,d]
+        }
+        func emit(_ label: String, _ paint: UrbanColor, parent: Entity) -> Entity? {
+            guard !vertices.isEmpty else { return nil }
+            var mesh = MeshDescriptor()
+            mesh.positions = MeshBuffers.Positions(vertices)
+            mesh.primitives = .triangles(vertices.indices.map { UInt32($0) })
+            do {
+                let model = ModelEntity(mesh: try MeshResource.generate(from: [mesh]), materials: [material(paint)])
+                model.name = label
+                parent.addChild(model)
+                vertices.removeAll(keepingCapacity: true)
+                return model
+            } catch { assertionFailure("Curved road mesh: \(error)"); return nil }
+        }
+        let l = segment.minX, r = segment.maxX
+        for (a,b) in zip(samples,samples.dropFirst()) {
+            quad(vertex(a,l,top),vertex(b,l,top),vertex(b,r,top),vertex(a,r,top))
+            let bottom = top-height
+            quad(vertex(a,l,bottom),vertex(b,l,bottom),vertex(b,l,top),vertex(a,l,top))
+            quad(vertex(a,r,top),vertex(b,r,top),vertex(b,r,bottom),vertex(a,r,bottom))
+        }
+        guard let strip = emit(name,color,parent: street), segment.width > 0.2 else { return }
+        let edge = segment.side == .negativeX ? r-0.07 : l+0.07
+        let length = road.centerline.length
+        var label: String, width: Float, paint: UrbanColor
+        var ranges = [ClosedRange<Float>]()
+        switch segment.kind {
+        case .sidewalk, .bikeLane:
+            let walk = segment.kind == .sidewalk
+            label = walk ? "Curb" : "CycleLine"
+            width = walk ? 0.13 : 0.09
+            paint = walk ? .trim : .sidewalk
+            ranges = [0...length]
+        case .vehicleLane, .parking:
+            let bay = segment.kind == .parking
+            guard bay || segment.side == .positiveX else { return }
+            let count = Int(min(128,length / (bay ? 5.5 : 4)))
+            label = bay ? "BayLine" : "CenterDash"
+            width = bay ? segment.width*0.9 : 0.11
+            paint = bay ? .sidewalk : .trim
+            let half: Float = bay ? 0.045 : 0.9
+            for i in 0..<count {
+                let mid = length*(Float(i)+0.5)/Float(count)
+                ranges.append((mid-half)...(mid+half))
+            }
+        }
+        let x = segment.kind == .parking ? (l+r)/2 : edge
+        for (a,b) in zip(samples,samples.dropFirst()) {
+            for range in ranges {
+                let start = max(a.distance,range.lowerBound), end = min(b.distance,range.upperBound)
+                guard end > start else { continue }
+                func mark(_ distance: Float, _ offset: Float) -> SIMD3<Float> {
+                    let p = vertex(a,offset,top+0.006), q = vertex(b,offset,top+0.006)
+                    return p + (q-p)*((distance-a.distance)/(b.distance-a.distance))
+                }
+                quad(mark(start,x-width/2),mark(end,x-width/2),mark(end,x+width/2),mark(start,x+width/2))
+            }
+        }
+        _ = emit(label,paint,parent: strip)
     }
 
     @discardableResult

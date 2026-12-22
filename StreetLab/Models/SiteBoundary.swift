@@ -141,25 +141,7 @@ struct SiteBoundary: Codable, Equatable {
         }
 
         for road in roads {
-            let halfLength = max(0, road.length) / 2
-            let minX = -road.crossSection.negativeX.totalWidth
-            let maxX = road.crossSection.positiveX.totalWidth
-            let cosine = cos(road.rotation)
-            let sine = sin(road.rotation)
-
-            for localPoint in [
-                SIMD2(minX, -halfLength),
-                SIMD2(maxX, -halfLength),
-                SIMD2(maxX, halfLength),
-                SIMD2(minX, halfLength)
-            ] {
-                points.append(
-                    road.position + SIMD2(
-                        cosine * localPoint.x + sine * localPoint.y,
-                        -sine * localPoint.x + cosine * localPoint.y
-                    )
-                )
-            }
+            points.append(contentsOf: RoadPlanGeometry.make(from: road).outerPolygon)
         }
 
         points.append(contentsOf: terrain.elevationPoints.map(\.position))
