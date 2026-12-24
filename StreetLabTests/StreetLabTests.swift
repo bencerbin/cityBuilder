@@ -27,6 +27,79 @@ private actor SaveProbe {
 }
 
 @MainActor
+final class SiteCoordinateTests: XCTestCase {
+    func testLocalCoordinatesAndMapOrientation() throws {
+        let p = SIMD3<Float>(-20,7,35)
+        XCTAssertEqual(SiteCoordinates.plan(p),[-20,35])
+        XCTAssertEqual(SiteCoordinates.world(SiteCoordinates.plan(p),elevation: 7),p)
+        XCTAssertEqual(SiteCoordinates.localHeight(1_000_000_000.125,relativeTo: 1_000_000_000),0.125)
+        XCTAssertNil(SiteCoordinates.localHeight(.infinity,relativeTo: 0))
+        let grid = try XCTUnwrap(TerrainGridFrame(origin: [-20,30],spacing: 0.5))
+        XCTAssertEqual(grid.sitePoint(column: 4,row: 10),[-18,35])
+        XCTAssertEqual(grid.fractionalIndex(at: [-19.25,32]),[1.5,4])
+        XCTAssertEqual(grid.imageUV(at: [-20,35],columns: 5,rows: 11),[0,0])
+        XCTAssertEqual(grid.imageUV(at: [-18,30],columns: 5,rows: 11),[1,1])
+        XCTAssertEqual(grid.imageUV(at: [-19,31.25],columns: 5,rows: 11),[0.5,0.75])
+        XCTAssertNil(grid.imageUV(at: [-21,32],columns: 5,rows: 11))
+        XCTAssertNil(grid.imageUV(at: [-20,30],columns: 1,rows: 11))
+        XCTAssertNil(TerrainGridFrame(origin: .zero,spacing: 0))
+        XCTAssertNil(TerrainGridFrame(origin: [.nan,1],spacing: 1))
+        for span: Float in [40,200] {
+            let view = PlanViewport(bounds: PlanBounds(minX: -span,maxX: span,minZ: -span,maxZ: span),
+                                    canvasSize: CGSize(width: 800,height: 500))
+            let screen = view.screenPoint(for: [-19,31.25])
+            XCTAssertLessThan(screen.y,view.screenPoint(for: [-19,30]).y)
+            let uv = try XCTUnwrap(grid.imageUV(at: view.worldPoint(from: screen),columns: 5,rows: 11))
+            XCTAssertLessThan(simd_distance(uv,[0.5,0.75]),0.0001)
+        }
+    }
+
+    func testLegacyLevelsAndFlatFallback() throws {
+        let terrain = TerrainModel(elevationPoints: [ElevationPoint(position: .zero,height: 12)])
+        let sampler = TerrainSampler(terrain: terrain)
+        XCTAssertEqual(sampler.height(at: .zero),0)
+        XCTAssertEqual(sampler.height(at: [1e6,-1e6]),0)
+        for y: Float in [-2,0,0.001,7] {
+            let road = RoadSegment(length: 40,elevation: y)
+            let site = SiteScene(roads: [road],terrain: terrain)
+            let doc = StreetLabDocument(site: site,name: "Levels")
+            var loaded = try StreetLabDocument.load(doc.serialized()).proposedScene
+            XCTAssertEqual(loaded,site)
+            XCTAssertEqual(road.elevationMode,y == 0 ? .followTerrain : .fixed(y))
+            XCTAssertEqual(road.elevationMode.referenceHeight(at: .zero,terrain: sampler),y)
+            _ = try XCTUnwrap(loaded.insertNode(.zero))
+            XCTAssertEqual(loaded.roads.count,y == 0 ? 2 : 1)
+        }
+    }
+
+    func testRealityKitLegacyOffsetsAndPresentationScale() throws {
+        let site = UrbanScene.demo.embeddedAsSiteScene()
+        let runtime = SceneRuntime(assetStore: ImportedAssetStore())
+        let root = runtime.buildScene(from: site)
+        let plate = try XCTUnwrap(root.findEntity(named: "BasePlateSurface"))
+        let proxy = try XCTUnwrap(root.findEntity(named: "SelectionSurface"))
+        XCTAssertEqual(proxy.position.y,-0.12)
+        let surfaces: [(String,Float)] = [("sidewalk",0.09),("vehicleLane",-0.04),
+                                         ("bikeLane",-0.05),("parking",-0.03)]
+        for scale in SiteViewingScale.allCases {
+            runtime.updatePresentationScale(scale)
+            XCTAssertEqual(plate.visualBounds(relativeTo: root).max.y,-0.14,accuracy: 0.00001)
+            for (name,expected) in surfaces {
+                let strip = try XCTUnwrap(root.findEntity(named: name+"-negativeX") as? ModelEntity)
+                let bounds = try XCTUnwrap(strip.model?.mesh.bounds)
+                XCTAssertEqual(strip.position.y+bounds.max.y,expected,accuracy: 0.00001)
+            }
+        }
+        for object in site.objects {
+            let entity = try XCTUnwrap(root.findEntity(named: "\(object.kind.rawValue)-\(object.id.uuidString)"))
+            XCTAssertEqual(entity.position,object.position)
+            if object.kind == .bench { XCTAssertEqual(object.position.y,0.54) }
+            if object.kind == .tree { XCTAssertEqual(object.position.y,0.09) }
+        }
+    }
+}
+
+@MainActor
 final class ProjectPersistenceTests: XCTestCase {
     private func controlled(_ lib: ProjectLibrary, _ probe: SaveProbe,
                             delay: Duration = .seconds(60)) -> ProjectSession {

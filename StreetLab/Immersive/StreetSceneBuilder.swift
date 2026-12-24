@@ -101,7 +101,7 @@ struct StreetSceneBuilder {
         let plate = Entity()
         plate.name = "BasePlate"
         let surface = ModelEntity(
-            mesh: .generateBox(size: [bounds.width, 0.08, bounds.depth]),
+            mesh: .generateBox(size: [bounds.width, SiteSurface.plate.thickness, bounds.depth]),
             materials: [
                 SimpleMaterial(
                     color: .init(red: 0.20, green: 0.22, blue: 0.24, alpha: 1),
@@ -112,7 +112,7 @@ struct StreetSceneBuilder {
         surface.name = "BasePlateSurface"
         surface.position = [
             (bounds.minX + bounds.maxX) / 2,
-            -0.18,
+            SiteSurface.plate.center,
             (bounds.minZ + bounds.maxZ) / 2
         ]
         plate.addChild(surface)
@@ -127,12 +127,12 @@ struct StreetSceneBuilder {
         let centerZ = bounds.isEmpty ? 0 : (bounds.minZ + bounds.maxZ) / 2
         let surface = Entity()
         surface.name = "SelectionSurface"
-        surface.position = [centerX, -0.12, centerZ]
+        surface.position = [centerX, SiteSurface.selection.center, centerZ]
         surface.components.set(BackgroundSurfaceComponent())
         surface.components.set(InputTargetComponent())
         surface.components.set(
             CollisionComponent(
-                shapes: [.generateBox(size: [width, 0.1, depth])]
+                shapes: [.generateBox(size: [width, SiteSurface.selection.thickness, depth])]
             )
         )
         root.addChild(surface)
@@ -169,11 +169,13 @@ struct StreetSceneBuilder {
             guard let container = root.findEntity(named: "Roads") else { return }
             parent = container
         }
+        let sidewalk = SiteSurface.road(.sidewalk).top
+        let pavement = SiteSurface.road(.vehicleLane).top
         var curbVertices = [SIMD3<Float>]()
         for curb in surface.curbs {
-            let a = SIMD3<Float>(curb.a.x,0.09,curb.a.y)
-            let b = SIMD3<Float>(curb.b.x,0.09,curb.b.y)
-            let down = SIMD3<Float>(0,-0.13,0)
+            let a = SiteCoordinates.world(curb.a, elevation: sidewalk)
+            let b = SiteCoordinates.world(curb.b, elevation: sidewalk)
+            let down = SIMD3<Float>(0,pavement-sidewalk,0)
             curbVertices += [a,b,b+down,a,b+down,a+down]
         }
         if !curbVertices.isEmpty {
@@ -191,7 +193,7 @@ struct StreetSceneBuilder {
             guard !points.isEmpty else { continue }
             var mesh = MeshDescriptor()
             mesh.positions = MeshBuffers.Positions(points.map {
-                SIMD3<Float>($0.x, walk ? 0.09 : -0.04, $0.y)
+                SiteCoordinates.world($0, elevation: walk ? sidewalk : pavement)
             })
             mesh.primitives = .triangles(points.indices.map { UInt32($0) })
             do {
@@ -218,31 +220,24 @@ struct StreetSceneBuilder {
         let street = Entity()
         street.name = "Road-\(road.id.uuidString)"
         street.components.set(RenderedRoadPiece(road: road))
-        street.position = [road.position.x, road.elevation, road.position.y]
+        street.position = SiteCoordinates.world(road.position, elevation: road.elevation)
         street.orientation = simd_quatf(angle: road.rotation, axis: [0, 1, 0])
 
         let samples = road.alignment == .straight ? [] : road.samples()
         for segment in road.crossSection.segments {
-            let height: Float
-            let y: Float
+            let layer = SiteSurface.road(segment.kind)
+            let height = layer.thickness
+            let y = layer.center
             let color: UrbanColor
 
             switch segment.kind {
             case .sidewalk:
-                height = 0.18
-                y = 0
                 color = .sidewalk
             case .bikeLane:
-                height = 0.04
-                y = -0.07
                 color = .bikeLane
             case .parking:
-                height = 0.06
-                y = -0.06
                 color = .parking
             case .vehicleLane:
-                height = 0.05
-                y = -0.065
                 color = .road
             }
 
@@ -250,7 +245,7 @@ struct StreetSceneBuilder {
             let name = "\(segment.kind.rawValue)-\(segment.side.rawValue)"
             if !samples.isEmpty {
                 addCurvedStrip(segment, name: name, samples: samples, road: road,
-                               top: y + height/2, height: height, color: color, to: street)
+                               top: layer.top, height: height, color: color, to: street)
                 continue
             }
             let strip = addBox(
@@ -263,7 +258,7 @@ struct StreetSceneBuilder {
             guard segment.width > 0.2 else { continue }
             let edge = (segment.side == .negativeX ? Float(1) : -1) * (segment.width / 2 - 0.07)
             func stripe(_ name: String, _ x: Float, _ z: Float, _ width: Float, _ length: Float, _ paint: UrbanColor) {
-                addBox(name: name, size: [width,0.006,length], position: [x,height / 2 + 0.003,z], color: paint, to: strip)
+                addBox(name: name, size: [width,SiteSurface.markingThickness,length], position: [x,height / 2 + SiteSurface.markingThickness/2,z], color: paint, to: strip)
             }
             switch segment.kind {
             case .sidewalk:
@@ -349,7 +344,7 @@ struct StreetSceneBuilder {
                 let start = max(a.distance,range.lowerBound), end = min(b.distance,range.upperBound)
                 guard end > start else { continue }
                 func mark(_ distance: Float, _ offset: Float) -> SIMD3<Float> {
-                    let p = vertex(a,offset,top+0.006), q = vertex(b,offset,top+0.006)
+                    let p = vertex(a,offset,top+SiteSurface.markingThickness), q = vertex(b,offset,top+SiteSurface.markingThickness)
                     return p + (q-p)*((distance-a.distance)/(b.distance-a.distance))
                 }
                 quad(mark(start,x-width/2),mark(end,x-width/2),mark(end,x+width/2),mark(start,x+width/2))

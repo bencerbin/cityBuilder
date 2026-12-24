@@ -95,7 +95,7 @@ enum RoadConstructionSolver {
         id: UUID = UUID(),
         startPoint: SIMD2<Float>,
         endPoint: SIMD2<Float>,
-        elevation: Float = 0,
+        elevation: Float = SiteCoordinates.datum,
         crossSection: StreetLayout = RoadConstructionDefaults.defaultCrossSection,
         minimumLength: Float = RoadConstructionDefaults.minimumLength
     ) -> RoadSegment? {
@@ -140,7 +140,7 @@ struct RoadConstructionSession: Equatable {
     init(
         id: UUID = UUID(),
         startPoint: SIMD2<Float>,
-        elevation: Float = 0,
+        elevation: Float = SiteCoordinates.datum,
         crossSection: StreetLayout = RoadConstructionDefaults.defaultCrossSection,
         minimumLength: Float = RoadConstructionDefaults.minimumLength
     ) {
@@ -160,7 +160,7 @@ struct RoadConstructionSession: Equatable {
         id: UUID = UUID(),
         rawStartPoint: SIMD2<Float>,
         snappedTo startSnapCandidate: RoadSnapCandidate?,
-        elevation: Float = 0,
+        elevation: Float = SiteCoordinates.datum,
         crossSection: StreetLayout = RoadConstructionDefaults.defaultCrossSection,
         minimumLength: Float = RoadConstructionDefaults.minimumLength
     ) {

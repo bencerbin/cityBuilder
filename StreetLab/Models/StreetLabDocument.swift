@@ -48,7 +48,7 @@ enum ProjectError: LocalizedError, Equatable {
 struct StreetLabDocument: Codable, Equatable {
     static let currentSchemaVersion = 2
     var schemaVersion = currentSchemaVersion
-    var units = "meters"
+    var units = SiteCoordinates.units
     var coordinateSystem = SceneCoordinateSystem.xAcrossYUpZAlong
     var metadata: ProjectMetadata
     var originalScene: SiteScene
@@ -63,7 +63,7 @@ struct StreetLabDocument: Codable, Equatable {
 
     func validate() throws {
         guard schemaVersion == Self.currentSchemaVersion else { throw ProjectError.unsupported(schemaVersion) }
-        guard units == "meters", !metadata.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        guard units == SiteCoordinates.units, !metadata.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               metadata.modifiedAt >= metadata.createdAt, originalScene.id == proposedScene.id,
               Set(resources.map(\.id)).count == resources.count,
               Set(resources.map { $0.relativePath.lowercased() }).count == resources.count else { throw ProjectError.invalid }
@@ -95,7 +95,7 @@ struct StreetLabDocument: Codable, Equatable {
         switch version {
         case 1:
             let old = try decoder.decode(SceneDocument.self, from: data)
-            guard old.units == "meters" else { throw ProjectError.invalid }
+            guard old.units == SiteCoordinates.units else { throw ProjectError.invalid }
             doc = Self(site: old.scene.embeddedAsSiteScene(),name: "Imported street")
         case currentSchemaVersion:
             doc = try decoder.decode(Self.self, from: data)

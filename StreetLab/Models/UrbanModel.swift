@@ -12,8 +12,8 @@ struct UrbanScene: Codable, Equatable {
         objects: [
             UrbanObject(id: DemoObjectIDs.warmBuilding, kind: .building, position: SIMD3(-14.6, 3.0, -8.0), size: SIMD3(8.0, 6.0, 8.0), rotation: .pi / 2, color: .warmBuilding),
             UrbanObject(id: DemoObjectIDs.coolBuilding, kind: .building, position: SIMD3(14.6, 4.0, -8.0), size: SIMD3(8.0, 8.0, 8.0), rotation: -.pi / 2, color: .coolBuilding),
-            UrbanObject(id: DemoObjectIDs.westTree, kind: .tree, position: SIMD3(-9.5, 0.09, 2.5), size: SIMD3(repeating: 1.4), color: .tree),
-            UrbanObject(id: DemoObjectIDs.eastTree, kind: .tree, position: SIMD3(9.5, 0.09, 2.5), size: SIMD3(repeating: 1.4), color: .tree),
+            UrbanObject(id: DemoObjectIDs.westTree, kind: .tree, position: SIMD3(-9.5, SiteSurface.road(.sidewalk).top, 2.5), size: SIMD3(repeating: 1.4), color: .tree),
+            UrbanObject(id: DemoObjectIDs.eastTree, kind: .tree, position: SIMD3(9.5, SiteSurface.road(.sidewalk).top, 2.5), size: SIMD3(repeating: 1.4), color: .tree),
             UrbanObject(id: DemoObjectIDs.westBench, kind: .bench, position: SIMD3(-9.5, 0.54, 5.8), size: SIMD3(2.0, 0.9, 0.55), rotation: .pi / 2, color: .bench),
             UrbanObject(id: DemoObjectIDs.eastBench, kind: .bench, position: SIMD3(9.5, 0.54, 5.8), size: SIMD3(2.0, 0.9, 0.55), rotation: -.pi / 2, color: .bench),
             UrbanObject(id: UUID(uuidString: "D3100000-0000-4000-8000-000000000007")!, kind: .apartmentBlock, position: [-15, 7.5, 5], size: [11, 15, 8], rotation: .pi / 2, color: .warmBuilding)
@@ -295,7 +295,7 @@ struct SceneDocument: Codable {
     init(
         scene: UrbanScene = .demo,
         schemaVersion: Int = SceneDocument.currentSchemaVersion,
-        units: String = "meters",
+        units: String = SiteCoordinates.units,
         coordinateSystem: SceneCoordinateSystem = .xAcrossYUpZAlong
     ) {
         self.schemaVersion = schemaVersion

@@ -144,7 +144,7 @@ extension SiteScene {
     func nodeTarget(_ p: SIMD2<Float>, radius: Float) -> SIMD2<Float>? {
         guard allowsNode(p) else { return nil }
         let nearby = roads.filter {
-            $0.elevation == 0 && simd_distance($0.point($0.fraction(at: p)), p) <= radius
+            $0.supportsGroundConnections && simd_distance($0.point($0.fraction(at: p)), p) <= radius
         }
         var crossings = [SIMD2<Float>]()
         for (i, a) in nearby.enumerated() {
@@ -204,7 +204,7 @@ extension SiteScene {
         var updated: [RoadSegment] = []
         for road in roads {
             let f = road.fraction(at: position)
-            guard road.elevation == 0, simd_distance(road.point(f),position) < 0.001,
+            guard road.supportsGroundConnections, simd_distance(road.point(f),position) < 0.001,
                   let i = net.edges.firstIndex(where: { $0.roadID == road.id })
             else { updated.append(road); continue }
             let edge = net.edges[i]

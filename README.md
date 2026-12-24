@@ -41,7 +41,15 @@ Open the app in the visionOS simulator, press **Enter street**, and inspect the 
 
 `StreetLabDocument` v2 saves original and proposed sites in Application Support under `StreetLab/<UUID>.streetlab/project.json`. The library retains one verified previous snapshot. Save manually or pause after editing to autosave. Use Projects to reopen a local project, create one from the sample or import JSON. Importing a legacy `SceneDocument` v1 seeds both sites from its single street. JSON import supports self-contained scenes. Project-relative resources live under `Resources/` and require their files alongside the document.
 
-The coordinate convention is: `x` across the street, `y` up, and `z` along the street. The street cross-section is assembled from left to right using the layout widths, so a later editor can change widths while preserving `totalWidth`.
+## Site coordinates and elevation
+
+Store site-local metres in X/Z with Y up. Positive yaw in radians turns an unrotated road's +Z toward +X. The plan shows +X right and +Z up. Geographic north requires calibration. Keep presentation scale on the RealityKit root. Subtract a common external elevation reference in Double precision before converting to local Float metres.
+
+Local Y zero is the flat terrain datum. Legacy road elevation zero is eligible for terrain following and ground connections. Preserve every nonzero road elevation as a fixed reference Y. Existing survey points remain annotations. Until a heightfield exists, ground queries return zero everywhere, including outside coverage.
+
+Road surface tops relative to the road reference are +0.09 m for sidewalks, −0.04 m for vehicle lanes, −0.05 m for bike lanes and −0.03 m for parking. The legacy plate top is −0.14 m. The selection proxy is centred at −0.12 m and serves input only. Preserve authored object pivots and heights.
+
+Terrain grids start at the minimum X/Z sample. Columns increase along +X and rows along +Z. N samples span N−1 intervals. Image UVs start at the top left and invert the row axis. Use the fixed reference extent for UVs, independent of site boundary resizing and viewport changes. Outside that extent, image UVs are absent.
 
 ## Two-day MVP sequence
 

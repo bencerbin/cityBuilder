@@ -14,7 +14,7 @@ enum PlacementSolver {
         in layout: StreetLayout,
         preservingHeight height: Float
     ) -> PlacementResolution {
-        let position = SIMD3<Float>(point.x, height, point.z)
+        let position = SiteCoordinates.world(SiteCoordinates.plan(point), elevation: height)
         return PlacementResolution(
             position: position,
             isValid: layout.contains(position)
@@ -29,10 +29,7 @@ enum PlacementSolver {
         in road: RoadSegment,
         preservingHeight height: Float
     ) -> PlacementResolution {
-        let delta = SIMD2<Float>(
-            point.x - road.position.x,
-            point.z - road.position.y
-        )
+        let delta = SiteCoordinates.plan(point) - road.position
         let cosine = cos(road.rotation)
         let sine = sin(road.rotation)
         let localPoint = SIMD2<Float>(
@@ -42,7 +39,7 @@ enum PlacementSolver {
         let localPosition = SIMD3<Float>(localPoint.x, 0, localPoint.y)
 
         return PlacementResolution(
-            position: [point.x, height, point.z],
+            position: SiteCoordinates.world(SiteCoordinates.plan(point), elevation: height),
             isValid: road.crossSection.contains(
                 localPosition,
                 length: road.length

@@ -35,7 +35,7 @@ struct RoadSegment: Identifiable, Codable, Equatable {
         position: SIMD2<Float> = .zero,
         rotation: Float = 0,
         length: Float = StreetLayout.defaultRoad.length,
-        elevation: Float = 0,
+        elevation: Float = SiteCoordinates.datum,
         crossSection: StreetLayout = .defaultRoad,
         alignment: RoadAlignment = .straight
     ) {
@@ -292,7 +292,7 @@ extension UrbanScene {
             position: .zero,
             rotation: 0,
             length: street.length,
-            elevation: 0,
+            elevation: SiteCoordinates.datum,
             crossSection: street
         )
 

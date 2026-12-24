@@ -18,7 +18,7 @@ struct ObjectPlanGeometry: Identifiable, Equatable {
     let footprint: [SIMD2<Float>]
 
     static func make(from object: UrbanObject) -> ObjectPlanGeometry {
-        let position = SIMD2<Float>(object.position.x, object.position.z)
+        let position = SiteCoordinates.plan(object.position)
         let footprintSize = SIMD2<Float>(object.size.x, object.size.z)
         let halfWidth = max(0, footprintSize.x) / 2
         let halfDepth = max(0, footprintSize.y) / 2

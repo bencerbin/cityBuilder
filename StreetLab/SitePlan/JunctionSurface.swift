@@ -48,7 +48,7 @@ struct JunctionSurface: Equatable {
             let names = ["Standalone","Terminal",straight ? "Continuation" : "Bend","Three-way","Four-way"]
             types[node.id] = arms.count < names.count ? names[arms.count] : "Complex"
             if arms.count < 2 || straight { continue }
-            guard arms.count <= 4, arms.allSatisfy({ $0.road.elevation == 0 }) else {
+            guard arms.count <= 4, arms.allSatisfy({ $0.road.supportsGroundConnections }) else {
                 unsupported.insert(node.id)
                 continue
             }
