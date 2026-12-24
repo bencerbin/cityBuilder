@@ -4,6 +4,252 @@ import RealityKit
 import CoreGraphics
 @testable import StreetLab
 
+private let testUSDZ = AssetDefinition(id: "building.apartment.block", title: "Fixture",
+    category: .buildings, subcategoryID: nil, source: .usdZ(resourceName: "Fixture"),
+    defaultSize: [6,10,9], defaultColor: .warmBuilding, previewName: nil)
+
+private actor SaveProbe {
+    private var continuation: CheckedContinuation<Void,Never>?
+    private(set) var count = 0
+    var waiting: Bool { continuation != nil }
+    func pauseFirst() async {
+        count += 1
+        if count == 1 { await withCheckedContinuation { continuation = $0 } }
+    }
+    func resume() { continuation?.resume(); continuation = nil }
+    func waitForWrite() async throws {
+        for _ in 0..<500 {
+            if waiting { return }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        throw ProjectError.invalid
+    }
+}
+
+@MainActor
+final class ProjectPersistenceTests: XCTestCase {
+    private func controlled(_ lib: ProjectLibrary, _ probe: SaveProbe,
+                            delay: Duration = .seconds(60)) -> ProjectSession {
+        let scene = SceneStore()
+        return ProjectSession(scene: scene,placement: PlacementStore(sceneStore: scene),
+            presentation: SitePresentationStore(),library: lib,delay: delay,
+            beforeCommit: { await probe.pauseFirst() })
+    }
+
+    func testEditAndUndoDuringWritePreserveDirtyRevision() async throws {
+        let lib = library(), probe = SaveProbe()
+        let project = controlled(lib,probe)
+        let road = project.scene.proposedScene.roads[0]
+        project.scene.deleteRoad(road.id)
+        let write = Task { await project.save() }
+        try await probe.waitForWrite()
+        XCTAssertEqual(project.saveState,.saving)
+        XCTAssertTrue(project.scene.undo())
+        await probe.resume()
+        _ = await write.value
+        XCTAssertTrue(project.dirty)
+        XCTAssertEqual(project.saveState,.modified)
+        XCTAssertLessThan(project.savedRevision,project.currentRevision)
+        XCTAssertTrue(try lib.read(project.document.metadata.id).proposedScene.roads.isEmpty)
+        await project.flush()
+        XCTAssertEqual(project.savedRevision,project.currentRevision)
+        XCTAssertEqual(try lib.read(project.document.metadata.id).proposedScene.roads,[road])
+    }
+
+    func testRapidEditsAndConcurrentFlushCoalesce() async throws {
+        let lib = library(), probe = SaveProbe()
+        let project = controlled(lib,probe,delay: .milliseconds(50))
+        let id = project.scene.proposedScene.roads[0].id
+        for length in 30...50 { project.scene.resizeRoad(id: id,to: Float(length)) }
+        try await probe.waitForWrite()
+        project.scene.resizeRoad(id: id,to: 71)
+        let callers = (0..<10).map { _ in Task { await project.flush() } }
+        await Task.yield()
+        await probe.resume()
+        for caller in callers { await caller.value }
+        let count = await probe.count
+        XCTAssertEqual(count,2)
+        XCTAssertEqual(try lib.read(project.document.metadata.id).proposedScene.roads[0].length,71)
+        XCTAssertFalse(project.dirty)
+    }
+
+    func testSwitchWaitsForAutosaveAndResetsRevision() async throws {
+        let lib = library(), probe = SaveProbe()
+        let project = controlled(lib,probe,delay: .milliseconds(30))
+        let old = project.document.metadata.id
+        project.scene.deleteRoad(project.scene.proposedScene.roads[0].id)
+        try await probe.waitForWrite()
+        let change = Task { await project.create(name: "Next") }
+        for _ in 0..<100 where !project.switching { await Task.yield() }
+        XCTAssertTrue(project.switching)
+        XCTAssertEqual(project.document.metadata.id,old)
+        let latest = try XCTUnwrap(project.scene.proposedScene.objects.first)
+        project.scene.moveObject(id: latest.id,to: [3,4,5])
+        await probe.resume()
+        await change.value
+        XCTAssertTrue(try lib.read(old).proposedScene.roads.isEmpty)
+        XCTAssertEqual(try lib.read(old).proposedScene.objects.first?.position,[3,4,5])
+        XCTAssertEqual(project.document.metadata.name,"Next")
+        XCTAssertEqual(try lib.activeID(),project.document.metadata.id)
+        XCTAssertEqual(project.currentRevision,0)
+        XCTAssertFalse(project.dirty)
+    }
+
+    func testSaveFailureBlocksSwitchThenRetriesLatest() async throws {
+        let lib = library()
+        let project = session(lib)
+        let id = project.document.metadata.id
+        let road = project.scene.proposedScene.roads[0].id
+        project.scene.resizeRoad(id: road,to: 45)
+        try Data().write(to: lib.root)
+        await project.create(name: "Blocked")
+        XCTAssertTrue(project.dirty)
+        XCTAssertEqual(project.document.metadata.id,id)
+        guard case .failed = project.saveState else { return XCTFail() }
+        try FileManager.default.removeItem(at: lib.root)
+        project.scene.resizeRoad(id: road,to: 52)
+        await project.flush()
+        XCTAssertEqual(project.saveState,.saved)
+        XCTAssertEqual(try lib.read(id).proposedScene.roads[0].length,52)
+    }
+
+    func testTerrainSnapshotWhileMainActorAdvances() async throws {
+        let lib = library()
+        let project = session(lib)
+        var site = project.scene.proposedScene
+        site.terrain.elevationPoints = (0..<30000).map {
+            ElevationPoint(position: [Float($0%200),Float($0/200)],height: Float($0%12))
+        }
+        project.scene.proposedScene = site
+        let write = Task { await project.save() }
+        await Task.yield()
+        try await Task.sleep(for: .milliseconds(5))
+        XCTAssertEqual(project.saveState,.saving)
+        let success = await write.value
+        XCTAssertTrue(success)
+        XCTAssertEqual(try lib.read(project.document.metadata.id).proposedScene.terrain,site.terrain)
+    }
+
+    private func library() -> ProjectLibrary {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        return ProjectLibrary(root: root)
+    }
+
+    private func session(_ library: ProjectLibrary) -> ProjectSession {
+        let scene = SceneStore()
+        return ProjectSession(scene: scene,placement: PlacementStore(sceneStore: scene),
+                              presentation: SitePresentationStore(),library: library)
+    }
+
+    func testVersionedSnapshotAndLegacyMigration() throws {
+        var site = SiteScene(roads: [RoadSegment(length: 90,alignment: .quadratic(localControl: [0.5,0.28]))])
+        let joint = site.roads[0].point(0.45)
+        _ = try XCTUnwrap(site.insertNode(joint))
+        var doc = StreetLabDocument(site: site,name: "Curves")
+        doc.proposedScene.terrain.elevationPoints = [ElevationPoint(position: [2,3],height: 4)]
+        doc.proposedScene.objects.removeLast()
+        XCTAssertEqual(try StreetLabDocument.load(doc.serialized()),doc)
+        let old = try StreetLabDocument.load(SceneDocument().jsonData())
+        XCTAssertEqual(old.originalScene,old.proposedScene)
+        XCTAssertEqual(old.proposedScene.objects,UrbanScene.demo.objects)
+        XCTAssertEqual(old.proposedScene.roads.count,1)
+        XCTAssertThrowsError(try StreetLabDocument.load(SceneDocument(units: "feet").jsonData()))
+        doc.proposedScene.objects.append(doc.proposedScene.objects[0])
+        XCTAssertThrowsError(try doc.serialized())
+        XCTAssertThrowsError(try StreetLabDocument.load(JSONEncoder().encode(doc)))
+    }
+
+    func testRecoveryAndFutureVersionProtection() throws {
+        let lib = library()
+        var doc = StreetLabDocument(site: UrbanScene.demo.embeddedAsSiteScene(),name: "A")
+        let id = doc.metadata.id
+        try lib.save(doc)
+        doc.metadata.name = "B"
+        try lib.save(doc)
+        try Data("{".utf8).write(to: lib.file(id))
+        let restored = try lib.open(id)
+        XCTAssertTrue(restored.recovered)
+        XCTAssertEqual(restored.document.metadata.name,"A")
+        try lib.save(restored.document)
+        XCTAssertFalse(try lib.open(id).recovered)
+        let future = Data(#"{"schemaVersion":99}"#.utf8)
+        try future.write(to: lib.file(id))
+        XCTAssertThrowsError(try lib.open(id))
+        XCTAssertThrowsError(try lib.save(doc))
+        XCTAssertEqual(try Data(contentsOf: lib.file(id)),future)
+        try Data().write(to: lib.file(id))
+        try Data().write(to: lib.file(id,backup: true))
+        XCTAssertThrowsError(try lib.open(id))
+    }
+
+    func testFailedBackupLeavesPrimaryUnchanged() throws {
+        let lib = library()
+        var doc = StreetLabDocument(site: UrbanScene.demo.embeddedAsSiteScene(),name: "Before")
+        let id = doc.metadata.id
+        try lib.save(doc)
+        let backup = lib.file(id,backup: true)
+        try FileManager.default.removeItem(at: backup)
+        try FileManager.default.createDirectory(at: backup,withIntermediateDirectories: false)
+        doc.metadata.name = "After"
+        XCTAssertThrowsError(try lib.save(doc))
+        XCTAssertEqual(try lib.read(id).metadata.name,"Before")
+    }
+
+    func testResourceContainment() throws {
+        let lib = library()
+        var doc = StreetLabDocument(site: UrbanScene.demo.embeddedAsSiteScene(),name: "Resources")
+        let folder = lib.folder(doc.metadata.id)
+        for path in ["/tmp/test","Resources/../outside","Resources//bad","other/file","Resources/x\\y"] {
+            doc.resources = [ProjectResource(id: UUID(),kind: .map,relativePath: path)]
+            XCTAssertThrowsError(try doc.serialized())
+        }
+        let resource = ProjectResource(id: UUID(),kind: .map,relativePath: "Resources/map.png")
+        doc.resources = [resource]
+        XCTAssertThrowsError(try lib.save(doc))
+        let file = try resource.resolve(in: folder)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),withIntermediateDirectories: true)
+        try Data([1]).write(to: file)
+        try lib.save(doc)
+        XCTAssertEqual(try lib.read(doc.metadata.id),doc)
+    }
+
+    func testAutosaveRelaunchAndSwitch() async throws {
+        let lib = library()
+        let first = session(lib)
+        await first.start()
+        await first.create(name: "One")
+        let id = first.document.metadata.id
+        let original = first.scene.originalScene
+        first.scene.beginHistoryTransaction("Edit")
+        first.scene.deleteRoad(original.roads[0].id)
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertEqual(try lib.read(id).proposedScene,original)
+        first.scene.endHistoryTransaction()
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertFalse(first.dirty)
+        let reopened = session(lib)
+        await reopened.start()
+        XCTAssertEqual(reopened.scene.originalScene,original)
+        XCTAssertEqual(reopened.scene.proposedScene,first.scene.proposedScene)
+        XCTAssertFalse(reopened.scene.canUndo)
+        first.placement.beginPlacement(for: "building.warm")
+        first.presentation.increaseScale()
+        first.scene.selection = .object(original.objects[0].id)
+        await first.create(name: "Two")
+        XCTAssertFalse(first.placement.isPlacing)
+        XCTAssertFalse(first.scene.canUndo)
+        XCTAssertNil(first.scene.selection)
+        XCTAssertEqual(first.presentation.viewingScale,.standard)
+        await first.open(id)
+        XCTAssertEqual(first.scene.proposedScene,reopened.scene.proposedScene)
+        await first.create(name: "Invalid",imported: Data())
+        XCTAssertNotNil(first.message)
+        XCTAssertEqual(first.document.metadata.id,id)
+        XCTAssertEqual(try lib.ids().count,2)
+    }
+}
+
 @MainActor
 final class NodeRoadTests: XCTestCase {
     func testNetworkRejectsCorruptDocumentsAndInvalidEdits() throws {
@@ -2688,7 +2934,7 @@ final class VisualSizingPolicyTests: XCTestCase {
     }
 
     func testImportedAssetUsesCatalogDefaultAsBaseSize() {
-        let definition = AssetCatalog.definition(withID: "building.apartment.block")!
+        let definition = testUSDZ
         let object = UrbanObject(
             kind: .apartmentBlock,
             assetID: definition.id,
@@ -2697,8 +2943,9 @@ final class VisualSizingPolicyTests: XCTestCase {
             color: definition.defaultColor
         )
 
-        XCTAssertEqual(VisualSizingPolicy.baseSize(for: object), definition.defaultSize)
-        XCTAssertEqual(VisualSizingPolicy.scale(for: object), [2, 2, 2])
+        let base = VisualSizingPolicy.baseSize(for: object, definitions: [definition])
+        XCTAssertEqual(base, definition.defaultSize)
+        XCTAssertEqual(VisualSizingPolicy.scale(for: object.size, relativeTo: base), [2, 2, 2])
     }
 
     func testProceduralObjectUsesItsAuthoredSizeAsBaseline() {
@@ -3268,7 +3515,7 @@ final class AssetCatalogTests: XCTestCase {
         XCTAssertEqual(ids.count, Set(ids).count)
         XCTAssertNotNil(AssetCatalog.definition(withID: "building.warm"))
         XCTAssertNotNil(AssetCatalog.definition(withID: "building.warm.midrise"))
-        XCTAssertNotNil(AssetCatalog.definition(withID: "building.apartment.block"))
+        XCTAssertNil(AssetCatalog.definition(withID: "building.apartment.block"))
     }
 }
 
@@ -3541,7 +3788,7 @@ final class PlacementStoreTests: XCTestCase {
     func testApartmentBlockCatalogItemKeepsItsImportedAssetIdentity() async {
         let sceneStore = SceneStore()
         let placementStore = PlacementStore(
-            sceneStore: sceneStore,
+            sceneStore: sceneStore, definitions: [testUSDZ],
             assetStore: ImportedAssetStore(loader: { _ in Entity() })
         )
 
@@ -3556,7 +3803,7 @@ final class PlacementStoreTests: XCTestCase {
     func testImportedAssetWaitsBeforeEnteringPlacement() async {
         let sceneStore = SceneStore()
         let placementStore = PlacementStore(
-            sceneStore: sceneStore,
+            sceneStore: sceneStore, definitions: [testUSDZ],
             assetStore: ImportedAssetStore(loader: { _ in
                 try await Task.sleep(nanoseconds: 50_000_000)
                 return Entity()
@@ -3584,7 +3831,7 @@ final class PlacementStoreTests: XCTestCase {
 
         let sceneStore = SceneStore()
         let placementStore = PlacementStore(
-            sceneStore: sceneStore,
+            sceneStore: sceneStore, definitions: [testUSDZ],
             assetStore: ImportedAssetStore(loader: { _ in throw TestError.unavailable })
         )
 
@@ -3600,7 +3847,7 @@ final class PlacementStoreTests: XCTestCase {
     func testCancelingWhileImportedAssetLoadsPreventsLatePlacement() async {
         let sceneStore = SceneStore()
         let placementStore = PlacementStore(
-            sceneStore: sceneStore,
+            sceneStore: sceneStore, definitions: [testUSDZ],
             assetStore: ImportedAssetStore(loader: { _ in
                 try await Task.sleep(nanoseconds: 50_000_000)
                 return Entity()

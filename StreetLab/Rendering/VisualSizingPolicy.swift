@@ -13,10 +13,10 @@ enum VisualSizingPolicy {
         .parentEntityScale
     }
 
-    static func baseSize(for object: UrbanObject) -> SIMD3<Float> {
+    static func baseSize(for object: UrbanObject, definitions: [AssetDefinition] = AssetCatalog.all) -> SIMD3<Float> {
         guard
             let assetID = object.assetID,
-            let definition = AssetCatalog.definition(withID: assetID)
+            let definition = definitions.first(where: { $0.id == assetID })
         else {
             // Existing procedural scene objects were authored at their current
             // size, so that size is their visual baseline.

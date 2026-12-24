@@ -6,8 +6,9 @@ import simd
 /// RealityKit and SwiftUI both observe this object rather than owning edits themselves.
 @MainActor
 final class SceneStore: ObservableObject {
-    let originalScene: SiteScene
-    private let history = SceneHistory()
+    private(set) var originalScene: SiteScene
+    private var history = SceneHistory()
+    var isEditing: Bool { activeHistoryTransaction != nil }
     private var activeHistoryTransaction: (label: String, before: SiteScene)?
 
     @Published var proposedScene: SiteScene
@@ -36,6 +37,15 @@ final class SceneStore: ObservableObject {
     init(siteScene: SiteScene) {
         self.originalScene = siteScene
         self.proposedScene = siteScene
+    }
+
+    func restore(_ document: StreetLabDocument) {
+        activeHistoryTransaction = nil
+        history = SceneHistory()
+        refreshHistoryState()
+        selection = nil
+        originalScene = document.originalScene
+        proposedScene = document.proposedScene
     }
 
     func object(with id: UUID) -> UrbanObject? {

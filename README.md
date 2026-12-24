@@ -2,7 +2,18 @@
 
 StreetLab is a native visionOS spatial sketchbook for exploring how street proportions affect the pedestrian experience.
 
-## Current checkpoint: procedural street
+## Release objective
+
+Publish StreetLab on the visionOS App Store as a spatial street design tool. A user should be able to start a project, redesign a street in plan and 3D, save it, and reopen it without losing edits. Keep the core workflow available offline.
+
+1. Maintain versioned project persistence for the complete site, migration tests, autosave and recovery.
+2. Establish terrain coordinates, asset ownership and map calibration conventions before adding terrain and map imports.
+3. Verify editing, placement, undo, accessibility and performance on Apple Vision Pro through TestFlight.
+4. Verify asset rights, privacy disclosures, signing, support information and App Store metadata before submission.
+
+Terrain sculpting, map importing and AI reconstruction can ship after 1.0.
+
+## Original prototype
 
 The first milestone contains a metre-based canonical scene model and a RealityKit builder that renders:
 
@@ -26,9 +37,9 @@ Open the app in the visionOS simulator, press **Enter street**, and inspect the 
 
 ## Architecture notes
 
-`UrbanScene` is the source of truth. It contains only Swift value types, dimensions in metres, and SIMD positions; it does not know about RealityKit or SwiftUI. `SceneStore` owns the original and proposed scene states plus the selected model ID. `EntityRegistry` and `SceneObjectComponent` provide an explicit model-ID-to-RealityKit-entity mapping. `StreetSceneBuilder` is a one-way projection from that model into an entity hierarchy, while `SceneRuntime` synchronizes model transforms back onto the projection. This separation lets tabletop and life-size presentations share state later without maintaining two copies of the urban environment.
+`SceneStore` owns the original and proposed `SiteScene` values. The site holds the boundary, roads, road network, terrain and an embedded `UrbanScene` for objects and legacy street compatibility. The site plan and RealityKit render the same site. Selection, gestures and loaded entities are transient.
 
-`SceneDocument` wraps the model in a versioned, `Codable` envelope with metre units and an explicit coordinate convention. Use `try SceneDocument(scene: scene).jsonData()` to export portable JSON for a future web renderer; no RealityKit entities are part of that document.
+`StreetLabDocument` v2 saves original and proposed sites in Application Support under `StreetLab/<UUID>.streetlab/project.json`. The library retains one verified previous snapshot. Save manually or pause after editing to autosave. Use Projects to reopen a local project, create one from the sample or import JSON. Importing a legacy `SceneDocument` v1 seeds both sites from its single street. JSON import supports self-contained scenes. Project-relative resources live under `Resources/` and require their files alongside the document.
 
 The coordinate convention is: `x` across the street, `y` up, and `z` along the street. The street cross-section is assembled from left to right using the layout widths, so a later editor can change widths while preserving `totalWidth`.
 

@@ -69,16 +69,6 @@ enum AssetCatalog {
             previewName: nil
         ),
         AssetDefinition(
-            id: "building.apartment.block",
-            title: "Apartment Building (2,560 tri)",
-            category: .buildings,
-            subcategoryID: nil,
-            source: .usdZ(resourceName: "ApartmentBlockLOD2"),
-            defaultSize: [6.0, 10.2, 9.8],
-            defaultColor: .warmBuilding,
-            previewName: nil
-        ),
-        AssetDefinition(
             id: "plant.tree.standard",
             title: "Street Tree",
             category: .plants,
