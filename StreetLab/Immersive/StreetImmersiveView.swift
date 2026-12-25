@@ -40,6 +40,11 @@ struct StreetImmersiveView: View {
                 }
             )
         }
+        .overlay {
+            if let error = runtime.terrainError {
+                Text("Terrain could not be updated. " + error).padding().glassBackgroundEffect()
+            }
+        }
         .gesture(
             SpatialTapGesture(coordinateSpace: .global)
                 .targetedToAnyEntity()
@@ -319,6 +324,37 @@ final class SceneRuntime: ObservableObject {
     private var baseSizes: [UUID: SIMD3<Float>] = [:]
     private var renderedNetwork = RoadNetwork()
     private var renderedRoads: [RoadSegment] = []
+    private var requestedField: TerrainHeightfield?
+    private var terrainTask: Task<Void,Never>?
+    @Published private(set) var terrainError: String?
+
+    func waitForTerrain() async { await terrainTask?.value }
+
+    private func updateTerrain(_ site: SiteScene, root: Entity) {
+        terrainTask?.cancel()
+        requestedField = site.terrain.heightfield
+        renderedBoundary = site.boundary
+        terrainError = nil
+        guard let field = requestedField, field.heights.contains(where: { $0 != 0 }) else {
+            StreetSceneBuilder(registry: registry).replaceBasePlate(in: root,boundary: site.boundary)
+            terrainTask = nil
+            return
+        }
+        let bounds = site.boundary.bounds
+        terrainTask = Task { [weak self,weak root] in
+            do {
+                let terrain = try await TerrainRenderer.build(field,bounds: bounds)
+                try Task.checkCancellation()
+                guard let root, self != nil else { return }
+                root.findEntity(named: "BasePlate")?.removeFromParent()
+                root.findEntity(named: "SelectionSurface")?.removeFromParent()
+                root.addChild(terrain)
+            } catch {
+                if !Task.isCancelled { self?.terrainError = error.localizedDescription }
+            }
+        }
+    }
+
     private var renderedBoundary: SiteBoundary = .empty
     init(assetStore: ImportedAssetStore) {
         self.assetStore = assetStore
@@ -348,6 +384,7 @@ final class SceneRuntime: ObservableObject {
         root.position = [0, 0.75, -1.6]
 
         self.root = root
+        if site.terrain.heightfield != nil { updateTerrain(site,root: root) }
         return root
     }
 
@@ -369,12 +406,8 @@ final class SceneRuntime: ObservableObject {
             renderedNetwork = site.roadNetwork
         }
 
-        if renderedBoundary != site.boundary, let root {
-            StreetSceneBuilder(registry: registry).replaceBasePlate(
-                in: root,
-                boundary: site.boundary
-            )
-            renderedBoundary = site.boundary
+        if let root, renderedBoundary != site.boundary || requestedField != site.terrain.heightfield {
+            updateTerrain(site,root: root)
         }
 
         for objectID in Array(registry.entities.keys)

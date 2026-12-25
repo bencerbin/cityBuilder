@@ -1,3 +1,4 @@
+import Foundation
 import simd
 
 /// Local metres, independent of the table transform. Positive yaw turns +Z toward +X.
@@ -48,11 +49,113 @@ struct TerrainGridFrame: Equatable {
     }
 }
 
-/// Survey points remain annotations until a continuous heightfield exists.
-/// Missing terrain, including outside coverage, has the local datum height.
+/// Immutable row-major samples in local metres. Validation runs once, including
+/// during decoding. Array storage stays shared across unmodified scene snapshots.
+struct TerrainHeightfield: Codable, Equatable {
+    enum Invalid: Error { case dimensions, extent, samples }
+    static let maximumSamples = 4_194_304
+    let columns: Int
+    let rows: Int
+    let frame: TerrainGridFrame
+    let heights: [Float]
+    var maximum: SIMD2<Float> { frame.sitePoint(column: columns-1,row: rows-1) }
+
+    private static func checkedFrame(_ origin: SIMD2<Float>, _ spacing: Float,
+                                     _ columns: Int, _ rows: Int) throws -> TerrainGridFrame {
+        guard columns >= 2, rows >= 2, columns <= maximumSamples / rows else { throw Invalid.dimensions }
+        guard let frame = TerrainGridFrame(origin: origin,spacing: spacing) else { throw Invalid.extent }
+        let end = frame.sitePoint(column: columns-1,row: rows-1)
+        guard end.x.isFinite, end.y.isFinite,
+              spacing >= max(max(origin.x.ulp,origin.y.ulp),max(end.x.ulp,end.y.ulp))
+        else { throw Invalid.extent }
+        return frame
+    }
+
+    init(origin: SIMD2<Float>, spacing: Float, columns: Int, rows: Int, heights: [Float]) throws {
+        frame = try Self.checkedFrame(origin,spacing,columns,rows)
+        guard heights.count == columns*rows, heights.allSatisfy(\.isFinite) else { throw Invalid.samples }
+        self.columns = columns
+        self.rows = rows
+        self.heights = heights
+    }
+
+    private enum CodingKeys: String, CodingKey { case origin, spacing, columns, rows, heights }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(frame.origin,forKey: .origin)
+        try c.encode(frame.spacing,forKey: .spacing)
+        try c.encode(columns,forKey: .columns)
+        try c.encode(rows,forKey: .rows)
+        try c.encode(heights,forKey: .heights)
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let origin = try c.decode(SIMD2<Float>.self,forKey: .origin)
+        let spacing = try c.decode(Float.self,forKey: .spacing)
+        let columns = try c.decode(Int.self,forKey: .columns)
+        let rows = try c.decode(Int.self,forKey: .rows)
+        _ = try Self.checkedFrame(origin,spacing,columns,rows)
+        let values = try c.nestedUnkeyedContainer(forKey: .heights)
+        if let count = values.count, count != columns*rows { throw Invalid.samples }
+        try self.init(origin: origin,spacing: spacing,columns: columns,rows: rows,
+                      heights: c.decode([Float].self,forKey: .heights))
+    }
+}
+
+struct TerrainSample {
+    let height: Float
+    let normal: SIMD3<Float>
+    /// Radians above horizontal.
+    var slope: Float { atan2(hypot(normal.x,normal.z),normal.y) }
+}
+
 struct TerrainSampler {
     let terrain: TerrainModel
-    func height(at point: SIMD2<Float>) -> Float { SiteCoordinates.datum }
+
+    /// Return nil for missing coverage. Survey points remain annotations.
+    /// The diagonal joins (0,0) to (1,1). Ties use the triangle below it.
+    func sample(at point: SIMD2<Float>) -> TerrainSample? {
+        guard let field = terrain.heightfield else { return nil }
+        let frame = field.frame, end = field.maximum
+        guard point.x >= frame.origin.x, point.y >= frame.origin.y,
+              point.x <= end.x, point.y <= end.y else { return nil }
+        // Fractional indices can round across a grid line when the origin is
+        // large relative to the spacing. Resolve against the actual mesh vertices.
+        func cell(_ coordinate: Float, _ origin: Float, _ count: Int) -> Int {
+            let estimate = (Double(coordinate)-Double(origin))/Double(frame.spacing)
+            var index = min(Int(estimate),count-2)
+            if index > 0 && coordinate < origin + Float(index)*frame.spacing { index -= 1 }
+            if index < count-2 && coordinate >= origin + Float(index+1)*frame.spacing { index += 1 }
+            return index
+        }
+        let x = cell(point.x,frame.origin.x,field.columns)
+        let z = cell(point.y,frame.origin.y,field.rows)
+        let a = frame.sitePoint(column: x,row: z)
+        let b = frame.sitePoint(column: x+1,row: z+1)
+        let dx = Double(b.x)-Double(a.x), dz = Double(b.y)-Double(a.y)
+        let u = min(1,max(0,(Double(point.x)-Double(a.x))/dx))
+        let v = min(1,max(0,(Double(point.y)-Double(a.y))/dz))
+        let i = z*field.columns+x
+        let h00 = Double(field.heights[i]), h11 = Double(field.heights[i+field.columns+1])
+        let height: Double, gx: Double, gz: Double
+        if u >= v {
+            let h10 = Double(field.heights[i+1])
+            height = (1-u)*h00 + (u-v)*h10 + v*h11
+            gx = (h10-h00)/dx
+            gz = (h11-h10)/dz
+        } else {
+            let h01 = Double(field.heights[i+field.columns])
+            height = (1-v)*h00 + (v-u)*h01 + u*h11
+            gx = (h11-h01)/dx
+            gz = (h01-h00)/dz
+        }
+        return TerrainSample(height: Float(height),normal: SIMD3<Float>(simd_normalize(SIMD3<Double>(-gx,1,-gz))))
+    }
+
+    func height(at point: SIMD2<Float>) -> Float { sample(at: point)?.height ?? SiteCoordinates.datum }
+    func normal(at point: SIMD2<Float>) -> SIMD3<Float> { sample(at: point)?.normal ?? [0,1,0] }
+    func slope(at point: SIMD2<Float>) -> Float { sample(at: point)?.slope ?? 0 }
 }
 
 enum RoadElevationMode: Equatable {

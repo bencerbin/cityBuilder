@@ -46,7 +46,7 @@ enum ProjectError: LocalizedError, Equatable {
 }
 
 struct StreetLabDocument: Codable, Equatable {
-    static let currentSchemaVersion = 2
+    static let currentSchemaVersion = 3
     var schemaVersion = currentSchemaVersion
     var units = SiteCoordinates.units
     var coordinateSystem = SceneCoordinateSystem.xAcrossYUpZAlong
@@ -97,8 +97,9 @@ struct StreetLabDocument: Codable, Equatable {
             let old = try decoder.decode(SceneDocument.self, from: data)
             guard old.units == SiteCoordinates.units else { throw ProjectError.invalid }
             doc = Self(site: old.scene.embeddedAsSiteScene(),name: "Imported street")
-        case currentSchemaVersion:
+        case 2, currentSchemaVersion:
             doc = try decoder.decode(Self.self, from: data)
+            doc.schemaVersion = currentSchemaVersion
         default: throw ProjectError.unsupported(version)
         }
         // Preserve the footprint and identity of the retired sample asset.
@@ -376,6 +377,15 @@ final class ProjectSession: ObservableObject {
     func open(_ id: UUID) async {
         await transition { try await self.persistence.open(id) }
     }
+
+    #if DEBUG
+    func createTerrainDemo() async {
+        do {
+            let demo = StreetLabDocument(site: try SiteScene.terrainDemo(),name: "Terrain demo")
+            await create(name: demo.metadata.name,imported: try demo.serialized())
+        } catch { message = error.localizedDescription }
+    }
+    #endif
 
     func create(name: String, imported: Data? = nil, url: URL? = nil) async {
         await transition {

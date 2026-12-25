@@ -144,6 +144,10 @@ struct SiteBoundary: Codable, Equatable {
             points.append(contentsOf: RoadPlanGeometry.make(from: road).outerPolygon)
         }
 
+        if let field = terrain.heightfield {
+            points.append(field.frame.origin)
+            points.append(field.maximum)
+        }
         points.append(contentsOf: terrain.elevationPoints.map(\.position))
 
         return SiteBoundary(

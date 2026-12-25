@@ -13,7 +13,10 @@ struct ElevationPoint: Codable, Equatable {
 struct TerrainModel: Codable, Equatable {
     var elevationPoints: [ElevationPoint]
 
-    init(elevationPoints: [ElevationPoint] = []) {
+    var heightfield: TerrainHeightfield?
+
+    init(elevationPoints: [ElevationPoint] = [], heightfield: TerrainHeightfield? = nil) {
+        self.heightfield = heightfield
         self.elevationPoints = elevationPoints
     }
 }

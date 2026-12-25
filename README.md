@@ -39,13 +39,13 @@ Open the app in the visionOS simulator, press **Enter street**, and inspect the 
 
 `SceneStore` owns the original and proposed `SiteScene` values. The site holds the boundary, roads, road network, terrain and an embedded `UrbanScene` for objects and legacy street compatibility. The site plan and RealityKit render the same site. Selection, gestures and loaded entities are transient.
 
-`StreetLabDocument` v2 saves original and proposed sites in Application Support under `StreetLab/<UUID>.streetlab/project.json`. The library retains one verified previous snapshot. Save manually or pause after editing to autosave. Use Projects to reopen a local project, create one from the sample or import JSON. Importing a legacy `SceneDocument` v1 seeds both sites from its single street. JSON import supports self-contained scenes. Project-relative resources live under `Resources/` and require their files alongside the document.
+`StreetLabDocument` v3 reads v1 and v2 projects and saves original and proposed sites in Application Support under `StreetLab/<UUID>.streetlab/project.json`. The library retains one verified previous snapshot. Save manually or pause after editing to autosave. Use Projects to reopen a local project, create one from the sample or import JSON. Importing a legacy `SceneDocument` v1 seeds both sites from its single street. JSON import supports self-contained scenes. Project-relative resources live under `Resources/` and require their files alongside the document.
 
 ## Site coordinates and elevation
 
 Store site-local metres in X/Z with Y up. Positive yaw in radians turns an unrotated road's +Z toward +X. The plan shows +X right and +Z up. Geographic north requires calibration. Keep presentation scale on the RealityKit root. Subtract a common external elevation reference in Double precision before converting to local Float metres.
 
-Local Y zero is the flat terrain datum. Legacy road elevation zero is eligible for terrain following and ground connections. Preserve every nonzero road elevation as a fixed reference Y. Existing survey points remain annotations. Until a heightfield exists, ground queries return zero everywhere, including outside coverage.
+Local Y zero is the flat terrain datum. Legacy road elevation zero is eligible for terrain following and ground connections. Preserve every nonzero road elevation as a fixed reference Y. Existing survey points remain annotations. Optional heightfields hold up to 4,194,304 finite row-major Float samples. Each cell uses the minimum X/Z to maximum X/Z diagonal. On the diagonal, the triangle containing the positive X corner supplies the normal. Slopes are in radians. Outside coverage or without a field, sample(at:) returns nil and convenience queries return datum zero, up and zero slope. Rendering remains flat until terrain mesh integration.
 
 Road surface tops relative to the road reference are +0.09 m for sidewalks, −0.04 m for vehicle lanes, −0.05 m for bike lanes and −0.03 m for parking. The legacy plate top is −0.14 m. The selection proxy is centred at −0.12 m and serves input only. Preserve authored object pivots and heights.
 

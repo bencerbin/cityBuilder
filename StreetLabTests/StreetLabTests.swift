@@ -26,6 +26,220 @@ private actor SaveProbe {
     }
 }
 
+private actor TerrainTileCollector {
+    var tiles = [TerrainMeshGeometry]()
+    func append(_ tile: TerrainMeshGeometry) { tiles.append(tile) }
+}
+
+@MainActor
+final class TerrainMeshTests: XCTestCase {
+    private func collect(_ field: TerrainHeightfield,_ bounds: SiteBounds) async throws -> [TerrainMeshGeometry] {
+        let collector = TerrainTileCollector()
+        try await TerrainMeshGeometry.generate(field: field,bounds: bounds) { await collector.append($0) }
+        return await collector.tiles
+    }
+    func testClippedTrianglesAndUVs() async throws {
+        let field = try TerrainHeightfield(origin: [-1,-1],spacing: 2,columns: 2,rows: 2,heights: [-3,2,4,-1])
+        let sampler = TerrainSampler(terrain: TerrainModel(heightfield: field))
+        for size: Float in [1,0.72,1.5] {
+            let bounds = SiteBounds(minX: -size,maxX: size,minZ: -size,maxZ: size)
+            var area: Float = 0
+            for tile in try await collect(field,bounds) {
+                XCTAssertEqual(tile.vertices.count,tile.normals.count)
+                XCTAssertEqual(tile.vertices.count,tile.uvs.count)
+                for i in stride(from: 0,to: tile.indices.count,by: 3) {
+                    let ids = tile.indices[i...i+2].map { Int($0) }
+                    let p = ids.map { tile.vertices[$0] }
+                    let cross = simd_cross(p[1]-p[0],p[2]-p[0])
+                    XCTAssertGreaterThan(cross.y,0)
+                    area += cross.y/2
+                    let center = (p[0]+p[1]+p[2])/3
+                    let plan = SiteCoordinates.plan(center)
+                    XCTAssertEqual(center.y,sampler.height(at: plan),accuracy: 0.0001)
+                    XCTAssertLessThan(simd_distance(simd_normalize(cross),sampler.normal(at: plan)),0.0001)
+                    for id in ids {
+                        let xz = SiteCoordinates.plan(tile.vertices[id])
+                        XCTAssertLessThanOrEqual(abs(xz.x),size)
+                        XCTAssertLessThanOrEqual(abs(xz.y),size)
+                        XCTAssertLessThan(simd_distance(tile.normals[id],simd_normalize(cross)),0.0001)
+                        if tile.uvs[id].x >= 0 {
+                            XCTAssertEqual(tile.uvs[id],field.frame.imageUV(at: xz,columns: 2,rows: 2))
+                            XCTAssertEqual(tile.vertices[id].y,sampler.height(at: xz),accuracy: 0.0001)
+                        }
+                    }
+                }
+            }
+            XCTAssertEqual(area,4*size*size,accuracy: 0.0001)
+        }
+    }
+
+    func testTileSeams() async throws {
+        let field = try TerrainHeightfield(origin: .zero,spacing: 1,columns: 130,rows: 3,
+            heights: (0..<390).map { Float($0%13) })
+        let tiles = try await collect(field,.empty)
+        XCTAssertEqual(tiles.count,3)
+        XCTAssertEqual(tiles.reduce(0) { $0+$1.indices.count },129*2*6)
+        let shared = Set(tiles[0].vertices.filter { $0.x == 64 })
+        XCTAssertEqual(shared.count,3)
+        XCTAssertEqual(shared,Set(tiles[1].vertices.filter { $0.x == 64 }))
+    }
+
+    func testRuntimeTerrainReplacementAndFlatRecovery() async throws {
+        var site = UrbanScene.demo.embeddedAsSiteScene()
+        let runtime = SceneRuntime(assetStore: ImportedAssetStore())
+        let root = runtime.buildScene(from: site)
+        let roads = try XCTUnwrap(root.findEntity(named: "Roads"))
+        let object = site.objects[0]
+        let visual = try XCTUnwrap(root.findEntity(named: "\(object.kind.rawValue)-\(object.id.uuidString)"))
+        let flat = try XCTUnwrap(root.findEntity(named: "SelectionSurface"))
+        site.terrain.heightfield = try TerrainHeightfield(origin: [-2,-2],spacing: 4,columns: 2,rows: 2,heights: [-2,2,1,0])
+        runtime.synchronize(with: site)
+        await runtime.waitForTerrain()
+        XCTAssertNil(runtime.terrainError)
+        XCTAssertNil(flat.parent)
+        XCTAssertNil(root.findEntity(named: "SelectionSurface"))
+        let terrain = try XCTUnwrap(root.findEntity(named: "BasePlate"))
+        for tile in terrain.children {
+            XCTAssertTrue(runtime.isBackgroundSurface(tile))
+            XCTAssertNotNil(tile.components[InputTargetComponent.self])
+            XCTAssertEqual(tile.components[CollisionComponent.self]?.shapes.count,1)
+        }
+        let bounds = terrain.visualBounds(relativeTo: root)
+        XCTAssertEqual(bounds.max.y,2,accuracy: 0.001)
+        XCTAssertEqual(bounds.min.y,-2,accuracy: 0.001)
+        runtime.synchronize(with: site)
+        XCTAssertTrue(root.findEntity(named: "BasePlate") === terrain)
+        site.boundary.margin += 3
+        runtime.synchronize(with: site)
+        await runtime.waitForTerrain()
+        XCTAssertNil(terrain.parent)
+        XCTAssertTrue(root.findEntity(named: visual.name) === visual)
+        XCTAssertTrue(root.findEntity(named: "Roads") === roads)
+        site.boundary.margin += 1
+        runtime.synchronize(with: site)
+        site.terrain.heightfield = nil
+        runtime.synchronize(with: site)
+        await Task.yield()
+        XCTAssertNotNil(root.findEntity(named: "SelectionSurface"))
+        XCTAssertNil(root.findEntity(named: "TerrainSurface"))
+    }
+
+    #if DEBUG
+    func testDemoMeshHasPositiveAndNegativeRelief() async throws {
+        let demo = try SiteScene.terrainDemo()
+        let runtime = SceneRuntime(assetStore: ImportedAssetStore())
+        let root = runtime.buildScene(from: demo)
+        await runtime.waitForTerrain()
+        let tile = try XCTUnwrap(root.findEntity(named: "TerrainSurface"))
+        let bounds = tile.visualBounds(relativeTo: root)
+        XCTAssertGreaterThan(bounds.max.y,4.9)
+        XCTAssertLessThan(bounds.min.y,-2.9)
+    }
+    #endif
+}
+
+final class HeightfieldTests: XCTestCase {
+    func testNonPlanarTrianglesAndCoverage() throws {
+        let field = try TerrainHeightfield(origin: [-4,2],spacing: 2,columns: 2,rows: 2,heights: [-2,0,4,8])
+        let sampler = TerrainSampler(terrain: TerrainModel(heightfield: field))
+        XCTAssertEqual(sampler.height(at: [-3,3]),3)
+        XCTAssertEqual(sampler.height(at: [-2.5,2.5]),1.5)
+        XCTAssertEqual(sampler.height(at: [-3.5,3.5]),3.5)
+        XCTAssertLessThan(simd_distance(sampler.normal(at: [-3,3]),simd_normalize([-1,1,-4])),0.00001)
+        XCTAssertLessThan(simd_distance(sampler.normal(at: [-3.5,3.5]),simd_normalize([-2,1,-3])),0.00001)
+        XCTAssertEqual(sampler.slope(at: [-3,3]),atan(sqrt(Float(17))),accuracy: 0.00001)
+        XCTAssertEqual(sampler.height(at: field.maximum),8)
+        XCTAssertEqual(sampler.height(at: [-2,3]),4)
+        XCTAssertEqual(sampler.height(at: [-3,4]),6)
+        XCTAssertNotNil(sampler.sample(at: [-2,2]))
+        for p: SIMD2<Float> in [[-4.1,3],[-1,3],[-3,1],[-3,5],[.nan,0],[0,.infinity]] {
+            XCTAssertNil(sampler.sample(at: p))
+            XCTAssertEqual(sampler.height(at: p),0)
+            XCTAssertEqual(sampler.normal(at: p),[0,1,0])
+            XCTAssertEqual(sampler.slope(at: p),0)
+        }
+        XCTAssertEqual(RoadElevationMode.followTerrain.referenceHeight(at: [-3,3],terrain: sampler),3)
+        XCTAssertEqual(RoadElevationMode.fixed(-2).referenceHeight(at: [-3,3],terrain: sampler),-2)
+    }
+
+    func testGridVerticesAndInitialBoundary() throws {
+        let values = (0..<91).map { Float($0-45) }
+        let field = try TerrainHeightfield(origin: [-12,22],spacing: 0.3,columns: 13,rows: 7,heights: values)
+        let terrain = TerrainModel(heightfield: field)
+        let sampler = TerrainSampler(terrain: terrain)
+        for i in values.indices {
+            XCTAssertEqual(sampler.height(at: field.frame.sitePoint(column: i%13,row: i/13)),values[i])
+        }
+        let bounds = SiteBoundary.initialized(from: UrbanScene(street: .defaultRoad,objects: []),
+            roads: [],terrain: terrain,margin: 0).bounds
+        XCTAssertEqual(bounds.minX,-12)
+        XCTAssertEqual(bounds.maxZ,field.maximum.y)
+    }
+
+    func testInvalidStorageAndGeometry() {
+        for dims in [(1,4),(0,0),(-2,2),(Int.max,Int.max),(2,3),(4096,4096)] {
+            XCTAssertThrowsError(try TerrainHeightfield(origin: .zero,spacing: 1,columns: dims.0,rows: dims.1,heights: [0,1,2,3]))
+        }
+        for spacing: Float in [0,-1,.nan,.infinity] {
+            XCTAssertThrowsError(try TerrainHeightfield(origin: .zero,spacing: spacing,columns: 2,rows: 2,heights: [0,1,2,3]))
+        }
+        for value: Float in [.nan,.infinity,-.infinity] {
+            XCTAssertThrowsError(try TerrainHeightfield(origin: .zero,spacing: 1,columns: 2,rows: 2,heights: [0,1,2,value]))
+        }
+    }
+
+    func testDocumentMigrationAndCorruptStorage() throws {
+        var doc = StreetLabDocument(site: UrbanScene.demo.embeddedAsSiteScene(),name: "Hill")
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: doc.serialized()) as? [String:Any])
+        json["schemaVersion"] = 2
+        XCTAssertEqual(try StreetLabDocument.load(JSONSerialization.data(withJSONObject: json)),doc)
+        doc.proposedScene.terrain.heightfield = try TerrainHeightfield(origin: .zero,spacing: 2,
+            columns: 2,rows: 2,heights: [-1,0,1,2])
+        XCTAssertEqual(try StreetLabDocument.load(doc.serialized()),doc)
+        json = try XCTUnwrap(JSONSerialization.jsonObject(with: doc.serialized()) as? [String:Any])
+        var scene = try XCTUnwrap(json["proposedScene"] as? [String:Any])
+        var terrain = try XCTUnwrap(scene["terrain"] as? [String:Any])
+        let field = try XCTUnwrap(terrain["heightfield"] as? [String:Any])
+        for (key,value) in ["columns": Int.max,"rows": 1,"spacing": 0,"heights": [1,2]] as [String:Any] {
+            var bad = field
+            bad[key] = value
+            terrain["heightfield"] = bad
+            scene["terrain"] = terrain
+            json["proposedScene"] = scene
+            XCTAssertThrowsError(try StreetLabDocument.load(JSONSerialization.data(withJSONObject: json)))
+        }
+    }
+
+    func testLargeOriginResolvesActualGridCell() throws {
+        let field = try TerrainHeightfield(origin: [100000,0],spacing: 0.1,columns: 4,rows: 2,
+            heights: [0,1,1,0,0,1,1,0])
+        let sampler = TerrainSampler(terrain: TerrainModel(heightfield: field))
+        let p = field.frame.sitePoint(column: 1,row: 0)
+        XCTAssertEqual(sampler.height(at: p),1)
+        XCTAssertEqual(sampler.slope(at: p),0)
+        XCTAssertThrowsError(try TerrainHeightfield(origin: [100000,0],spacing: 0.001,
+            columns: 2,rows: 2,heights: [0,1,1,0]))
+    }
+
+    func testMillionSampleGridThroughput() throws {
+        let start = Date()
+        let field = try TerrainHeightfield(origin: .zero,spacing: 1,columns: 1024,rows: 1024,
+            heights: (0..<1048576).map { Float($0%1024)-512 })
+        let sampler = TerrainSampler(terrain: TerrainModel(heightfield: field))
+        let built = Date()
+        var sum = 0.0
+        for i in 0..<100000 {
+            sum += Double(sampler.height(at: [Float(i%1000)+0.25,Float((i*71)%1023)+0.5]))
+        }
+        let elapsed = Date().timeIntervalSince(built)
+        XCTAssertEqual(sum,-1225000,accuracy: 0.1)
+        let timings = XCTAttachment(string: "1024x1024 build + validate \(built.timeIntervalSince(start)*1000) ms, 100k samples \(elapsed*1000) ms")
+        timings.name = "Terrain timings"
+        timings.lifetime = .keepAlways
+        add(timings)
+    }
+}
+
 @MainActor
 final class SiteCoordinateTests: XCTestCase {
     func testLocalCoordinatesAndMapOrientation() throws {
@@ -101,6 +315,30 @@ final class SiteCoordinateTests: XCTestCase {
 
 @MainActor
 final class ProjectPersistenceTests: XCTestCase {
+    func testHeightfieldHistoryAndRecovery() async throws {
+        let lib = library()
+        let project = session(lib)
+        let id = project.document.metadata.id
+        let field = try TerrainHeightfield(origin: [-1,2],spacing: 0.5,columns: 2,rows: 2,heights: [-3,4,2,0])
+        let boundary = project.scene.proposedScene.boundary
+        project.scene.beginHistoryTransaction("Replace terrain")
+        project.scene.proposedScene.terrain.heightfield = field
+        project.scene.endHistoryTransaction()
+        XCTAssertTrue(project.scene.undo())
+        XCTAssertNil(project.scene.proposedScene.terrain.heightfield)
+        XCTAssertTrue(project.scene.redo())
+        await project.flush()
+        XCTAssertEqual(try lib.read(id).proposedScene.terrain.heightfield,field)
+        XCTAssertNil(project.scene.originalScene.terrain.heightfield)
+        XCTAssertEqual(project.scene.proposedScene.boundary,boundary)
+        project.scene.proposedScene.terrain.heightfield = nil
+        await project.flush()
+        try Data("{".utf8).write(to: lib.file(id))
+        let recovered = session(lib)
+        await recovered.start()
+        XCTAssertEqual(recovered.scene.proposedScene.terrain.heightfield,field)
+        XCTAssertNotNil(recovered.message)
+    }
     private func controlled(_ lib: ProjectLibrary, _ probe: SaveProbe,
                             delay: Duration = .seconds(60)) -> ProjectSession {
         let scene = SceneStore()

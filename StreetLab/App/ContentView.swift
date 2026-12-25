@@ -26,6 +26,9 @@ struct ContentView: View {
                 Menu("Projects") {
                     Button("New from sample") { name = ""; naming = true }
                     Button("Import JSON") { importing = true }
+                    #if DEBUG
+                    Button("New terrain demo") { Task { await project.createTerrainDemo() } }
+                    #endif
                     ForEach(project.projects.keys.sorted { $0.uuidString < $1.uuidString }, id: \.self) { id in
                         Button(project.projects[id] ?? "") { Task { await project.open(id) } }
                     }
