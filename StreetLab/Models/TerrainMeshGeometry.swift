@@ -28,12 +28,14 @@ extension SiteScene {
 /// even when a boundary cuts through a cell or its diagonal.
 struct TerrainMeshGeometry {
     typealias Point = SIMD3<Float>
+    var reusable = false
     var vertices = [Point]()
     var normals = [Point]()
     var uvs = [SIMD2<Float>]()
     var indices = [UInt32]()
 
     static func generate(field: TerrainHeightfield, bounds: SiteBounds,
+                         previous: TerrainHeightfield? = nil,
                          emit: @Sendable (Self) async throws -> Void) async throws {
         let origin = field.frame.origin, end = field.maximum
         let b = bounds.isEmpty ? SiteBounds(minX: origin.x,maxX: end.x,minZ: origin.y,maxZ: end.y) : bounds
@@ -66,12 +68,28 @@ struct TerrainMeshGeometry {
             SiteCoordinates.world(field.frame.sitePoint(column: x,row: z),
                 elevation: field.heights[z*field.columns+x])
         }
+        let comparable = previous?.frame == field.frame && previous?.rows == field.rows
+            && previous?.columns == field.columns
         // 64² cells keep even unshared face vertices below the 16-bit collision limit.
         for row in stride(from: max(0,Int(low.y)-1),to: maxZ,by: 64) {
             for col in stride(from: max(0,Int(low.x)-1),to: maxX,by: 64) {
                 try Task.checkCancellation()
                 var tile = Self()
-                for z in row..<min(row+64,maxZ) {
+                // Include the last vertex row and column shared with neighbouring tiles.
+                let lastX = min(col+64,maxX), lastZ = min(row+64,maxZ)
+                let first = field.frame.sitePoint(column: col,row: row)
+                let last = field.frame.sitePoint(column: lastX,row: lastZ)
+                guard first.x < x1, first.y < z1, last.x > x0, last.y > z0 else { continue }
+                if comparable, let previous, (row...lastZ).allSatisfy({ z in
+                    let base = z*field.columns
+                    let range = (base+col)...(base+lastX)
+                    return previous.heights[range].elementsEqual(field.heights[range])
+                }) {
+                    tile.reusable = true
+                    try await emit(tile)
+                    continue
+                }
+                for z in row..<lastZ {
                     for x in col..<min(col+64,maxX) {
                         let a = point(x,z), c = point(x+1,z+1)
                         guard c.x > x0, a.x < x1, c.z > z0, a.z < z1 else { continue }
@@ -125,17 +143,36 @@ struct TerrainMeshGeometry {
 
 @MainActor
 enum TerrainRenderer {
-    static func build(_ field: TerrainHeightfield, bounds: SiteBounds) async throws -> Entity {
+    static func build(_ field: TerrainHeightfield, bounds: SiteBounds,
+                      previous: TerrainHeightfield? = nil, plate: Entity? = nil) async throws -> Entity {
         let container = Entity()
         container.name = "BasePlate"
-        try await TerrainMeshGeometry.generate(field: field,bounds: bounds) { tile in
+        let existing = plate.map { Array($0.children) } ?? []
+        try await TerrainMeshGeometry.generate(field: field,bounds: bounds,
+            previous: existing.isEmpty ? nil : previous) { tile in
             try await attach(tile,to: container)
+        }
+        // Never detach a visible tile while another build could supersede us.
+        try Task.checkCancellation()
+        let children = Array(container.children)
+        if children.contains(where: { $0.name == "ReuseTile" }) {
+            guard children.count == existing.count else { throw TerrainHeightfield.Invalid.extent }
+            for (i,child) in children.enumerated() {
+                child.removeFromParent()
+                container.addChild(child.name == "ReuseTile" ? existing[i] : child)
+            }
         }
         return container
     }
 
     private static func attach(_ tile: TerrainMeshGeometry,to container: Entity) async throws {
         try Task.checkCancellation()
+        if tile.reusable {
+            let placeholder = Entity()
+            placeholder.name = "ReuseTile"
+            container.addChild(placeholder)
+            return
+        }
         var descriptor = MeshDescriptor()
         descriptor.positions = MeshBuffers.Positions(tile.vertices)
         descriptor.normals = MeshBuffers.Normals(tile.normals)

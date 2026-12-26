@@ -286,6 +286,16 @@ final class SceneStore: ObservableObject {
         }
     }
 
+    @discardableResult
+    func commitTerrain(_ stroke: TerrainStroke) -> Bool {
+        let before = proposedScene
+        guard !isEditing, before.id == stroke.siteID, before.boundary == stroke.boundary,
+              before.terrain.heightfield == stroke.original, let field = stroke.result() else { return false }
+        proposedScene.terrain.heightfield = field
+        recordHistoryIfNeeded(label: stroke.tool.rawValue + " terrain", before: before)
+        return true
+    }
+
     private func recordHistoryIfNeeded(label: String, before: SiteScene) {
         guard activeHistoryTransaction == nil else { return }
         recordHistory(label: label, before: before, after: proposedScene)

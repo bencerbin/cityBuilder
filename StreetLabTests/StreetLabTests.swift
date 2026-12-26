@@ -4250,3 +4250,100 @@ final class PlacementStoreTests: XCTestCase {
         XCTAssertNil(placementStore.session)
     }
 }
+
+@MainActor
+final class TerrainStrokeTests: XCTestCase {
+    private func site() -> SiteScene {
+        var site = UrbanScene.demo.embeddedAsSiteScene()
+        site.boundary = SiteBoundary(contentBounds: SiteBounds(minX: 0,maxX: 130,minZ: 0,maxZ: 8),margin: 0)
+        return site
+    }
+
+    func testSweepSpacingAndFalloff() throws {
+        let scene = site()
+        var stroke = try XCTUnwrap(TerrainStroke(site: scene,start: [3,4],tool: .raise,radius: 2,strength: 1))
+        var dense = stroke
+        stroke.move(to: [12,4])
+        for x in 3...12 { dense.move(to: [Float(x),4]) }
+        dense.move(to: [12,4])
+        XCTAssertEqual(dense.heights,stroke.heights)
+        let field = try XCTUnwrap(stroke.result())
+        let sampler = TerrainSampler(terrain: TerrainModel(heightfield: field))
+        XCTAssertEqual(sampler.height(at: [7,4]),1)
+        XCTAssertEqual(sampler.height(at: [7,5]),0.5)
+        XCTAssertEqual(sampler.height(at: [7,6]),0)
+        XCTAssertEqual(sampler.height(at: [7,4.5]),0.75)
+    }
+
+    func testSmoothAndFlattenUseInitialSurface() throws {
+        let store = SceneStore(siteScene: site())
+        let lower = try XCTUnwrap(TerrainStroke(site: store.proposedScene,start: [2,4],tool: .lower,radius: 1,strength: 1))
+        XCTAssertTrue(store.commitTerrain(lower))
+        let scene = store.proposedScene
+        let smooth = try XCTUnwrap(TerrainStroke(site: scene,start: [2,4],tool: .smooth,radius: 1,strength: 1))
+        XCTAssertEqual(smooth.heights[4*131+2],-1.0/9,accuracy: 0.00001)
+        var flatten = try XCTUnwrap(TerrainStroke(site: scene,start: [2.5,4],tool: .flatten,radius: 1,strength: 1))
+        flatten.move(to: [8,4])
+        XCTAssertEqual(flatten.heights[4*131+8],-0.5)
+    }
+
+    func testHistoryPersistenceAndStaleStroke() throws {
+        let scene = site()
+        let store = SceneStore(siteScene: scene)
+        var stroke = try XCTUnwrap(TerrainStroke(site: scene,start: [0,0],tool: .lower,radius: 3,strength: 1))
+        stroke.move(to: [8,4])
+        XCTAssertEqual(store.proposedScene,scene)
+        XCTAssertTrue(store.commitTerrain(stroke))
+        XCTAssertFalse(store.commitTerrain(stroke))
+        let edited = store.proposedScene
+        XCTAssertEqual(store.originalScene,scene)
+        XCTAssertEqual(edited.roads,scene.roads)
+        XCTAssertEqual(edited.objects,scene.objects)
+        var doc = StreetLabDocument(site: scene,name: "Terrain")
+        doc.proposedScene = edited
+        XCTAssertEqual(try StreetLabDocument.load(doc.serialized()),doc)
+        XCTAssertTrue(store.undo())
+        XCTAssertEqual(store.proposedScene,scene)
+        XCTAssertFalse(store.canUndo)
+        XCTAssertTrue(store.redo())
+        XCTAssertEqual(store.proposedScene,edited)
+    }
+
+    func testNoOpAndBounds() throws {
+        let scene = site()
+        let store = SceneStore(siteScene: scene)
+        XCTAssertFalse(SitePlanInteractionMode.terrain.allowsRoadEditor)
+        XCTAssertNil(TerrainStroke(site: scene,start: [-1,0],tool: .raise,radius: 2,strength: 1))
+        XCTAssertNil(TerrainStroke(site: scene,start: [.nan,0],tool: .raise,radius: 2,strength: 1))
+        let stroke = try XCTUnwrap(TerrainStroke(site: scene,start: [0,0],tool: .smooth,radius: 2,strength: 1))
+        XCTAssertFalse(store.commitTerrain(stroke))
+        XCTAssertFalse(store.canUndo)
+        XCTAssertNil(store.proposedScene.terrain.heightfield)
+    }
+
+    func testSeamUpdatesAndReusesDistantCollisionTile() async throws {
+        let store = SceneStore(siteScene: site())
+        let runtime = SceneRuntime(assetStore: ImportedAssetStore())
+        let root = runtime.buildScene(from: store.proposedScene)
+        func paint(_ x: Float) throws {
+            let stroke = try XCTUnwrap(TerrainStroke(site: store.proposedScene,start: [x,4],tool: .raise,radius: 1,strength: 1))
+            XCTAssertTrue(store.commitTerrain(stroke))
+            runtime.synchronize(with: store.proposedScene)
+        }
+        try paint(1)
+        await runtime.waitForTerrain()
+        let old = Array(try XCTUnwrap(root.findEntity(named: "BasePlate")).children)
+        XCTAssertEqual(old.count,3)
+        try paint(64)
+        try paint(65)
+        await runtime.waitForTerrain()
+        XCTAssertNil(runtime.terrainError)
+        let new = Array(try XCTUnwrap(root.findEntity(named: "BasePlate")).children)
+        guard old.count == 3, new.count == 3 else { return XCTFail("Expected three tiles") }
+        XCTAssertFalse(old[0] === new[0])
+        XCTAssertFalse(old[1] === new[1])
+        XCTAssertTrue(old[2] === new[2])
+        XCTAssertNotNil(new[2].components[CollisionComponent.self])
+        XCTAssertEqual(new[1].visualBounds(relativeTo: root).max.y,1,accuracy: 0.001)
+    }
+}

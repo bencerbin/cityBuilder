@@ -9,6 +9,7 @@ enum SitePlanInteractionMode: Equatable {
     case select
     case drawRoad
     case addNode
+    case terrain
 
     var allowsRoadEditor: Bool {
         self == .select

@@ -17,6 +17,11 @@ struct SitePlanView: View {
     @State private var interactionMode: SitePlanInteractionMode = .select
     @State private var gestureViewport: PlanViewport?
 
+    @State private var stroke: TerrainStroke?
+    @State private var brush = TerrainBrush.raise
+    @State private var radius: Float = 5
+    @State private var strength: Float = 0.5
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 12) {
@@ -28,6 +33,7 @@ struct SitePlanView: View {
                                 canvasSize: size,
                                 viewport: gestureViewport
                             )
+                            drawElevation(frame.viewport, in: &context)
                             SitePlanRenderer.draw(
                                 frame,
                                 selection: interactionMode == .select
@@ -36,6 +42,12 @@ struct SitePlanView: View {
                                 startNode: startNode, previewPoint: previewPoint,
                                 in: &context
                             )
+                            if let stroke {
+                                let center = frame.viewport.screenPoint(for: stroke.point)
+                                let r = CGFloat(stroke.radius / frame.viewport.worldDistance(forScreenDistance: 1))
+                                let ring = Path(ellipseIn: CGRect(x: center.x-r,y: center.y-r,width: 2*r,height: 2*r))
+                                context.stroke(ring,with: .color(.white),lineWidth: 2)
+                            }
                         }
 
 
@@ -60,6 +72,17 @@ struct SitePlanView: View {
                                     frame = initialFrame
                                 }
 
+                                if interactionMode == .terrain {
+                                    if stroke == nil {
+                                        stroke = TerrainStroke(site: sceneStore.proposedScene,
+                                            start: frame.viewport.worldPoint(from: value.startLocation),
+                                            tool: brush,radius: radius,strength: strength)
+                                    }
+                                    let p = frame.viewport.worldPoint(from: value.location)
+                                    message = stroke?.contains(p) == true ? nil : "Paint inside the terrain grid."
+                                    stroke?.move(to: p)
+                                    return
+                                }
                                 if interactionMode != .select {
                                     updateNetwork(value, viewport: frame.viewport, ended: false)
                                     return
@@ -161,6 +184,15 @@ struct SitePlanView: View {
                                 updateDrag(dragSession, at: value.location)
                             }
                             .onEnded { value in
+                                if interactionMode == .terrain {
+                                    if var finished = stroke, let gestureViewport {
+                                        finished.move(to: gestureViewport.worldPoint(from: value.location))
+                                        sceneStore.commitTerrain(finished)
+                                    }
+                                    stroke = nil
+                                    gestureViewport = nil
+                                    return
+                                }
                                 if interactionMode != .select {
                                     if let gestureViewport {
                                         updateNetwork(value, viewport: gestureViewport, ended: true)
@@ -202,6 +234,7 @@ struct SitePlanView: View {
                 .frame(minHeight: 240)
 
                 networkControls.font(.caption)
+                    .onChange(of: sceneStore.proposedScene.id) { changeMode(.select) }
                 if interactionMode.allowsRoadEditor,
                    dragSession == nil || dragSession?.isBending == true,
                    rotationSession == nil,
@@ -219,6 +252,8 @@ struct SitePlanView: View {
                         .tint(interactionMode == .addNode ? Color.accentColor : .secondary)
                     Button("Connect Nodes") { changeMode(.drawRoad) }
                         .tint(interactionMode == .drawRoad ? Color.accentColor : .secondary)
+                    Button("Terrain") { changeMode(.terrain) }
+                        .tint(interactionMode == .terrain ? Color.accentColor : .secondary)
                     Spacer()
                     viewingScaleControls
                 }
@@ -234,7 +269,23 @@ struct SitePlanView: View {
     private var networkControls: some View {
         let site = sceneStore.proposedScene
         let net = site.roadNetwork
-        if interactionMode != .select {
+        if interactionMode == .terrain {
+            VStack {
+                HStack {
+                    Picker("Brush",selection: $brush) {
+                        ForEach(TerrainBrush.allCases,id: \.self) { Text($0.rawValue).tag($0) }
+                    }.pickerStyle(.segmented)
+                    Button("Done") { changeMode(.select) }
+                }
+                HStack {
+                    Text("Radius \(radius, specifier: "%.0f") m")
+                    Slider(value: $radius, in: 1...30, step: 1)
+                    Text("Strength \(strength * 100, specifier: "%.0f")%")
+                    Slider(value: $strength, in: 0.05...1, step: 0.05)
+                }
+                Text(message ?? "Drag to sculpt. Release to update 3D. Orange above zero · Blue below zero")
+            }
+        } else if interactionMode != .select {
             HStack {
                 Text(message ?? (interactionMode == .addNode
                     ? "Tap the site, a road or a crossing to place a node."
@@ -279,7 +330,35 @@ struct SitePlanView: View {
         }
     }
 
+    // Bounded overview. Exact elevations and normals always come from TerrainSampler.
+    private func drawElevation(_ viewport: PlanViewport, in context: inout GraphicsContext) {
+        let site = sceneStore.proposedScene
+        guard let field = stroke?.field ?? site.terrain.heightfield else { return }
+        let values = stroke?.heights ?? field.heights
+        let b = site.boundary.bounds
+        let top = viewport.screenPoint(for: [b.minX,b.maxZ])
+        let bottom = viewport.screenPoint(for: [b.maxX,b.minZ])
+        var layer = context
+        layer.clip(to: Path(CGRect(x: top.x,y: top.y,width: bottom.x-top.x,height: bottom.y-top.y)))
+        let step = max(1,(max(field.columns,field.rows)+127)/128)
+        for z in stride(from: 0,to: field.rows,by: step) {
+            for x in stride(from: 0,to: field.columns,by: step) {
+                let h = values[z*field.columns+x]
+                guard h != 0 else { continue }
+                let p = field.frame.sitePoint(column: x,row: z)
+                let half = field.frame.spacing*Float(step)/2
+                let a = viewport.screenPoint(for: p-half)
+                let c = viewport.screenPoint(for: p+half)
+                let rect = CGRect(x: a.x,y: c.y,width: c.x-a.x,height: a.y-c.y)
+                let color: Color = h > 0 ? .orange : .cyan
+                layer.fill(Path(rect),with: .color(color.opacity(min(0.85,0.12+abs(Double(h))*0.22))))
+            }
+        }
+    }
+
     private func changeMode(_ mode: SitePlanInteractionMode) {
+        stroke = nil
+        gestureViewport = nil
         startNode = nil
         previewPoint = nil
         message = nil

@@ -324,6 +324,7 @@ final class SceneRuntime: ObservableObject {
     private var baseSizes: [UUID: SIMD3<Float>] = [:]
     private var renderedNetwork = RoadNetwork()
     private var renderedRoads: [RoadSegment] = []
+    private var installedTerrain: (field: TerrainHeightfield, bounds: SiteBounds)?
     private var requestedField: TerrainHeightfield?
     private var terrainTask: Task<Void,Never>?
     @Published private(set) var terrainError: String?
@@ -337,18 +338,23 @@ final class SceneRuntime: ObservableObject {
         terrainError = nil
         guard let field = requestedField, field.heights.contains(where: { $0 != 0 }) else {
             StreetSceneBuilder(registry: registry).replaceBasePlate(in: root,boundary: site.boundary)
+            installedTerrain = nil
             terrainTask = nil
             return
         }
         let bounds = site.boundary.bounds
         terrainTask = Task { [weak self,weak root] in
             do {
-                let terrain = try await TerrainRenderer.build(field,bounds: bounds)
+                let installed = self?.installedTerrain
+                let terrain = try await TerrainRenderer.build(field,bounds: bounds,
+                    previous: installed?.bounds == bounds ? installed?.field : nil,
+                    plate: root?.findEntity(named: "BasePlate"))
                 try Task.checkCancellation()
                 guard let root, self != nil else { return }
                 root.findEntity(named: "BasePlate")?.removeFromParent()
                 root.findEntity(named: "SelectionSurface")?.removeFromParent()
                 root.addChild(terrain)
+                self?.installedTerrain = (field,bounds)
             } catch {
                 if !Task.isCancelled { self?.terrainError = error.localizedDescription }
             }

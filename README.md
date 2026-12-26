@@ -11,7 +11,7 @@ Publish StreetLab on the visionOS App Store as a spatial street design tool. A u
 3. Verify editing, placement, undo, accessibility and performance on Apple Vision Pro through TestFlight.
 4. Verify asset rights, privacy disclosures, signing, support information and App Store metadata before submission.
 
-Terrain sculpting, map importing and AI reconstruction can ship after 1.0.
+Map importing and AI reconstruction can ship after 1.0.
 
 ## Original prototype
 
@@ -45,7 +45,7 @@ Open the app in the visionOS simulator, press **Enter street**, and inspect the 
 
 Store site-local metres in X/Z with Y up. Positive yaw in radians turns an unrotated road's +Z toward +X. The plan shows +X right and +Z up. Geographic north requires calibration. Keep presentation scale on the RealityKit root. Subtract a common external elevation reference in Double precision before converting to local Float metres.
 
-Local Y zero is the flat terrain datum. Legacy road elevation zero is eligible for terrain following and ground connections. Preserve every nonzero road elevation as a fixed reference Y. Existing survey points remain annotations. Optional heightfields hold up to 4,194,304 finite row-major Float samples. Each cell uses the minimum X/Z to maximum X/Z diagonal. On the diagonal, the triangle containing the positive X corner supplies the normal. Slopes are in radians. Outside coverage or without a field, sample(at:) returns nil and convenience queries return datum zero, up and zero slope. Rendering remains flat until terrain mesh integration.
+Local Y zero is the flat terrain datum. Legacy road elevation zero is eligible for terrain following and ground connections. Preserve every nonzero road elevation as a fixed reference Y. Existing survey points remain annotations. Optional heightfields hold up to 4,194,304 finite row-major Float samples. Each cell uses the minimum X/Z to maximum X/Z diagonal. On the diagonal, the triangle containing the positive X corner supplies the normal. Slopes are in radians. Outside coverage or without a field, sample(at:) returns nil and convenience queries return datum zero, up and zero slope. Nonzero fields render as clipped triangle tiles with matching collision surfaces. Missing or all-zero fields keep the original flat plate.
 
 Road surface tops relative to the road reference are +0.09 m for sidewalks, −0.04 m for vehicle lanes, −0.05 m for bike lanes and −0.03 m for parking. The legacy plate top is −0.14 m. The selection proxy is centred at −0.12 m and serves input only. Preserve authored object pivots and heights.
 
@@ -68,3 +68,13 @@ Each phase should build against `xrsimulator` before the next one begins.
 - Add a toolbar placement preference: choose between a completely free-floating toolbar and a toolbar that automatically appears next to the selected object.
 - Normalize imported USDZ visual bounds and pivots before caching templates, while keeping canonical object position, size, rotation, and plan footprint independent of asset-internal empty space.
 - Preserve and expose road elevation metadata in the plan projection and future 3D road rendering, including slope-aware geometry and annotations.
+
+
+## Terrain sculpting in the simulator
+
+1. Open **Projects → New terrain demo** in Debug for an empty landscape, or use a sample street to check that other edits survive.
+2. Open **Site Plan → Terrain** and **Enter street**. Drag in the plan. Orange shows positive elevation and cyan shows negative elevation. The overview subsamples large grids and saturates at high elevations.
+3. Raise and Lower change the centre by up to one metre per stroke. Strength scales the change. Smooth blends toward the original neighbourhood mean. Flatten blends toward the sampled starting height. Repeated passes within one stroke use the strongest influence. Lift and repeat to build up more height.
+4. Release to commit and refresh 3D. Use **Open street tools** for undo and redo. One undo should remove the entire stroke. Save and reopen to check the committed surface.
+
+A flat site receives a fixed grid on the first effective edit. Spacing starts at one metre and increases on sites longer than 512 metres. Brush radius has a minimum of one grid spacing. Enlarging the boundary later exposes flat ground outside the grid. Editing there requires future grid expansion. The brush edits terrain only. Roads and objects keep their elevations until grading and grounding are implemented.
